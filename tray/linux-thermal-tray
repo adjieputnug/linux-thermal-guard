@@ -232,6 +232,10 @@ class LinuxThermalTray:
         self.item_charger.set_sensitive(False)
         menu.append(self.item_charger)
 
+        self.item_power = Gtk.MenuItem(label="Power: --")
+        self.item_power.set_sensitive(False)
+        menu.append(self.item_power)
+
         self.item_controls = Gtk.MenuItem(label="Boost / EPP / Profile: --")
         self.item_controls.set_sensitive(False)
         menu.append(self.item_controls)
@@ -365,6 +369,7 @@ class LinuxThermalTray:
         bat_status = status.get("battery_status")
         bat_power = status.get("battery_power_w")
         ac_online = status.get("ac_online")
+        sys_power = status.get("system_power_w")
         state = status.get("state")
         boost = status.get("boost")
         epp = status.get("epp", "--")
@@ -433,7 +438,11 @@ class LinuxThermalTray:
             b_line = f"Battery: {bat_str}"
             if charger_str is not None:
                 b_line += f" | Charger: {charger_str}"
+            if isinstance(sys_power, (int, float)):
+                b_line += f" | Power: {sys_power:.1f}W"
             tooltip_lines.append(b_line)
+        elif isinstance(sys_power, (int, float)):
+            tooltip_lines.append(f"Power: {sys_power:.1f}W")
         tooltip_lines.append(f"Boost: {boost_str} | EPP: {epp} | Profile: {profile}")
         self.indicator.set_title("\n".join(tooltip_lines))
 
@@ -454,6 +463,9 @@ class LinuxThermalTray:
         self.item_charger.set_visible(charger_str is not None)
         if charger_str is not None:
             self.item_charger.set_label(f"Charger: {charger_str}")
+        self.item_power.set_visible(isinstance(sys_power, (int, float)))
+        if isinstance(sys_power, (int, float)):
+            self.item_power.set_label(f"Power: {sys_power:.1f}W")
         self.item_controls.set_label(f"Boost: {boost_str} | EPP: {epp} | {profile}")
 
         self._maybe_notify(state, cpu_temp, limit_c)

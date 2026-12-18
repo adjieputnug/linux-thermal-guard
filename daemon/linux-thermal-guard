@@ -600,6 +600,21 @@ def write_status_atomic(data):
 def build_status(backend, state, cpu_temp, cpu_power_w, tctl_limit, sensors, cached_profile):
     gpu_temp, gpu_power_w, nvme_temp, fan_rpm = read_extra_sensors(sensors)
     bat_pct, bat_status, bat_power_w, ac_online = read_battery_status(sensors)
+
+    system_power_w = None
+    system_power_source = None
+    if bat_status == "Discharging" and bat_power_w is not None and bat_power_w > 0:
+        system_power_w = bat_power_w
+        system_power_source = "battery"
+    else:
+        parts = [v for v in (gpu_power_w, cpu_power_w) if v is not None]
+        if parts:
+            if backend == "amd":
+                system_power_w = round(max(parts), 1)
+            else:
+                system_power_w = round(sum(parts), 1)
+            system_power_source = "package"
+
     return {
         "backend": backend,
         "state": state,
@@ -615,6 +630,8 @@ def build_status(backend, state, cpu_temp, cpu_power_w, tctl_limit, sensors, cac
         "battery_status": bat_status,
         "battery_power_w": bat_power_w,
         "ac_online": ac_online,
+        "system_power_w": system_power_w,
+        "system_power_source": system_power_source,
         "boost": get_boost(backend),
         "epp": get_epp(),
         "power_profile": cached_profile,

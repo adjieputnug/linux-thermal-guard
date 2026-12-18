@@ -23,11 +23,13 @@ PlasmoidItem {
     property string fanRpmText: ""
     property string batteryText: ""
     property string chargerText: ""
+    property string powerText: ""
     property bool hasGpu: false
     property bool hasNvme: false
     property bool hasFan: false
     property bool hasBattery: false
     property bool hasCharger: false
+    property bool hasPower: false
     property bool hasEpp: false
     property string guardState: "UNKNOWN"
     property string powerProfile: "--"
@@ -46,6 +48,7 @@ PlasmoidItem {
         if (hasEpp) line2 += " | EPP: " + eppMode
         if (hasBattery) line2 += "\nBattery: " + batteryText
         if (hasCharger) line2 += " | Charger: " + chargerText
+        if (hasPower) line2 += (hasBattery ? " | " : "\n") + "Power: " + powerText
         return line1 + "\n" + line2
     }
 
@@ -131,6 +134,12 @@ PlasmoidItem {
                         } else {
                             hasBattery = false
                             hasCharger = false
+                        }
+                        if (data.system_power_w !== null && data.system_power_w !== undefined) {
+                            powerText = Number(data.system_power_w).toFixed(1) + "W"
+                            hasPower = true
+                        } else {
+                            hasPower = false
                         }
                         if (data.state) {
                             guardState = String(data.state).toUpperCase()
@@ -279,6 +288,9 @@ PlasmoidItem {
 
                 PlasmaComponents.Label { text: "Charger:"; opacity: 0.75; visible: root.hasCharger }
                 PlasmaComponents.Label { text: root.chargerText; visible: root.hasCharger }
+
+                PlasmaComponents.Label { text: "Power:"; opacity: 0.75; visible: root.hasPower }
+                PlasmaComponents.Label { text: root.powerText; font.bold: true; visible: root.hasPower }
 
                 PlasmaComponents.Label { text: "Guard State:"; opacity: 0.75 }
                 PlasmaComponents.Label {
