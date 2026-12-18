@@ -123,19 +123,17 @@ class LinuxThermalTray:
         Notify.init("Linux Thermal Guard")
         self.runtime_dir = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "linux-thermal-tray"
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
-        self.icon_toggle = False
+        self.current_icon_path: Path | None = None
+        self.last_badge_key: tuple[str, str] | None = None
         self.notifications_enabled = True
         self.last_state: str | None = None
         self.log_window: Gtk.Window | None = None
         self.log_view: Gtk.TextView | None = None
         self.detail_label: Gtk.Label | None = None
 
-        initial_icon = str(self.runtime_dir / "icon_0.png")
-        render_pill_icon(None, None, initial_icon)
-
         self.indicator = AppIndicator.Indicator.new(
             "linux-thermal-guard",
-            initial_icon,
+            "utilities-system-monitor",
             AppIndicator.IndicatorCategory.HARDWARE,
         )
         self.indicator.set_status(AppIndicator.IndicatorStatus.ACTIVE)
@@ -303,11 +301,23 @@ class LinuxThermalTray:
         epp = status.get("epp", "--")
         profile = status.get("power_profile", "--")
 
-        # Alternate filename so AppIndicator3 reloads the updated PNG immediately
-        self.icon_toggle = not self.icon_toggle
-        icon_path = str(self.runtime_dir / f"icon_{int(self.icon_toggle)}.png")
-        render_pill_icon(cpu_temp, state, icon_path)
-        self.indicator.set_icon_full(icon_path, f"CPU {cpu_temp}°C ({state})")
+        # Use unique filename per (temp, color) so KDE Plasma never serves a stale cached icon
+        label = "--" if cpu_temp is None else f"{int(round(cpu_temp))}°"
+        color = pick_badge_color(cpu_temp, state)
+        badge_key = (label, color)
+        if badge_key != self.last_badge_key or not self.current_icon_path or not self.current_icon_path.exists():
+            safe_tag = label.replace("°", "c").replace("-", "na")
+            new_path = self.runtime_dir / f"badge_v2_{safe_tag}_{color.lstrip('#')}.png"
+            render_pill_icon(cpu_temp, state, str(new_path))
+            old_path = self.current_icon_path
+            self.indicator.set_icon_full(str(new_path), f"CPU {label} ({state})")
+            self.current_icon_path = new_path
+            self.last_badge_key = badge_key
+            if old_path and old_path != new_path and old_path.exists():
+                try:
+                    old_path.unlink()
+                except OSError:
+                    pass
 
         cpu_str = f"{cpu_temp:.1f}°C" if isinstance(cpu_temp, (int, float)) else "--"
         gpu_str = f"{gpu_temp:.1f}°C" if isinstance(gpu_temp, (int, float)) else "--"
