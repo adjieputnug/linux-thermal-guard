@@ -77,9 +77,8 @@ def read_daemon_status() -> dict | None:
     return None
 
 
-def pick_badge_color(temp_c: float | None, state: str | None) -> str:
-    if state in ("cooling", "critical"):
-        return COLOR_HOT
+def pick_badge_color(temp_c: float | None, _state: str | None = None) -> str:
+    """Color reflects the actual temperature only (matching ryzen-thermal-guard)."""
     if temp_c is None:
         return COLOR_UNKNOWN
     if temp_c >= 85.0:
@@ -91,66 +90,30 @@ def pick_badge_color(temp_c: float | None, state: str | None) -> str:
     return COLOR_COOL
 
 
-def hex_to_rgba(hex_color: str, alpha: int = 255) -> tuple[int, int, int, int]:
-    h = hex_color.lstrip("#")
-    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), alpha)
-
-
-def draw_thermometer(draw: ImageDraw.ImageDraw, x0: int, y0: int, h: int, color: tuple[int, int, int, int]) -> None:
-    """Draw a crisp, bold thermometer glyph inside the badge."""
-    bulb_r = 5
-    stem_w = 4
-    cx = x0 + bulb_r + 1
-    bulb_cy = y0 + h - bulb_r - 1
-    stem_top = y0 + 2
-    stem_bot = bulb_cy - bulb_r + 2
-
-    # Stem
-    draw.rounded_rectangle(
-        [cx - stem_w // 2, stem_top, cx + stem_w // 2, stem_bot + 2],
-        radius=stem_w // 2,
-        fill=color,
-    )
-    # Bulb
-    draw.ellipse(
-        [cx - bulb_r, bulb_cy - bulb_r, cx + bulb_r, bulb_cy + bulb_r],
-        fill=color,
-    )
-
-
 def render_pill_icon(temp_c: float | None, state: str | None, out_path: str) -> None:
-    """Render a full-bleed 64x64 rounded badge with thermometer + large temperature."""
+    """Render a solid 64x64 rounded badge with large, centered temperature text."""
     w, h = 64, 64
     img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    fg_hex = pick_badge_color(temp_c, state)
-    bg_rgba = hex_to_rgba(fg_hex, 190)
-    border_rgba = hex_to_rgba(fg_hex, 255)
-    fg_rgba = (255, 255, 255, 255)
-
-    draw.rounded_rectangle([1, 1, 62, 62], radius=14, fill=bg_rgba, outline=border_rgba, width=2)
-    draw_thermometer(draw, x0=4, y0=10, h=44, color=fg_rgba)
+    bg_hex = pick_badge_color(temp_c, state)
+    draw.rounded_rectangle([(2, 2), (61, 61)], radius=14, fill=bg_hex)
 
     if temp_c is None:
         label = "--"
-        font_size = 28
+        font_size = 32
     else:
         val = int(round(temp_c))
-        if val >= 100:
-            label = str(val)
-            font_size = 22
-        else:
-            label = f"{val}°"
-            font_size = 26
+        label = f"{val}°"
+        font_size = 26 if val >= 100 else 32
 
     font = load_badge_font(font_size)
     bbox = draw.textbbox((0, 0), label, font=font)
     tw = bbox[2] - bbox[0]
     th = bbox[3] - bbox[1]
-    tx = 18 + max(0, (44 - tw) // 2) - bbox[0]
-    ty = (h - th) // 2 - bbox[1]
-    draw.text((tx, ty), label, font=font, fill=fg_rgba)
+    tx = (w - tw) / 2 - bbox[0]
+    ty = (h - th) / 2 - bbox[1]
+    draw.text((tx, ty), label, font=font, fill="#ffffff")
 
     img.save(out_path, "PNG")
 
