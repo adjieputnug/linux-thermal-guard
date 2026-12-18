@@ -6,6 +6,14 @@ Designed to work across **all major Linux distributions** (Ubuntu/Debian, Fedora
 
 ---
 
+## Screenshots
+
+| Panel Popup & Live Daemon Logs | Transparent Desktop Widget |
+| :---: | :---: |
+| ![Panel Popup](docs/screenshots/panel-popup.jpg) | ![Desktop Widget](docs/screenshots/desktop-widget.png) |
+
+---
+
 ## Features
 
 - **Auto-Detecting Multi-Vendor Daemon (`linux-thermal-guard`):**
