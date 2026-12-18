@@ -318,11 +318,11 @@ class LinuxThermalTray:
         if self.last_state is not None and state != self.last_state and self.notifications_enabled:
             title = f"Thermal Guard: {state.upper()}"
             body = f"CPU {temp_c}°C (limit {limit_c}°C)"
-            urgency = Notify.Urgency.CRITICAL if state in ("cooling", "critical") else Notify.Urgency.NORMAL
             try:
                 render_notify_icon(pick_badge_color(temp_c, state), str(self.notify_icon_path))
                 note = Notify.Notification.new(title, body, str(self.notify_icon_path))
-                note.set_urgency(urgency)
+                note.set_urgency(Notify.Urgency.NORMAL)
+                note.set_timeout(5000)
                 note.show()
             except Exception:
                 pass
