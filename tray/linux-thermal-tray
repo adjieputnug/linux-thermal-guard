@@ -59,6 +59,17 @@ def load_badge_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
         return ImageFont.load_default()
 
 
+def is_plasmoid_active() -> bool:
+    """Return True if the KDE Plasma 6 widget is configured on a panel or desktop."""
+    if "KDE" not in os.environ.get("XDG_CURRENT_DESKTOP", "").upper():
+        return False
+    appletsrc = Path.home() / ".config" / "plasma-org.kde.plasma.desktop-appletsrc"
+    try:
+        return "plugin=org.linuxthermalguard.monitor" in appletsrc.read_text(encoding="utf-8", errors="ignore")
+    except OSError:
+        return False
+
+
 def read_daemon_status() -> dict | None:
     try:
         data = json.loads(STATUS_PATH.read_text(encoding="utf-8"))
@@ -346,6 +357,10 @@ class LinuxThermalTray:
         boost = status.get("boost")
         epp = status.get("epp", "--")
         profile = status.get("power_profile", "--")
+
+        self.indicator.set_status(
+            AppIndicator.IndicatorStatus.PASSIVE if is_plasmoid_active() else AppIndicator.IndicatorStatus.ACTIVE
+        )
 
         # Use unique filename per (temp, color) so KDE Plasma never serves a stale cached icon
         label = "--" if cpu_temp is None else f"{int(round(cpu_temp))}°"
