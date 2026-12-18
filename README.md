@@ -8,6 +8,8 @@ Designed to work across **all major Linux distributions** (Ubuntu/Debian, Fedora
 
 ## Screenshots
 
+![Desktop Showcase](docs/screenshots/desktop-showcase.jpg)
+
 | Panel Popup & Live Daemon Logs | Transparent Desktop Widget |
 | :---: | :---: |
 | ![Panel Popup](docs/screenshots/panel-popup.jpg) | ![Desktop Widget](docs/screenshots/desktop-widget.png) |
