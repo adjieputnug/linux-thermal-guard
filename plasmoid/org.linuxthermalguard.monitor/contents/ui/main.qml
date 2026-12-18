@@ -10,6 +10,7 @@ PlasmoidItem {
 
     Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground | PlasmaCore.Types.ConfigurableBackground
 
+    property bool inPanel: Plasmoid.formFactor === PlasmaCore.Types.Horizontal || Plasmoid.formFactor === PlasmaCore.Types.Vertical
     property string statusUrl: "http://127.0.0.1:47321/status.json"
     property string logsUrl: "http://127.0.0.1:47321/logs"
     property string logsText: "Loading logs..."
@@ -255,10 +256,12 @@ PlasmoidItem {
             Kirigami.Separator {
                 Layout.fillWidth: true
                 Layout.topMargin: Kirigami.Units.smallSpacing
+                visible: root.inPanel
             }
 
             RowLayout {
                 Layout.fillWidth: true
+                visible: root.inPanel
 
                 PlasmaComponents.Label {
                     text: "Daemon Logs"
@@ -276,6 +279,7 @@ PlasmoidItem {
             PlasmaComponents.ScrollView {
                 Layout.fillWidth: true
                 Layout.fillHeight: true
+                visible: root.inPanel
 
                 PlasmaComponents.TextArea {
                     text: root.logsText

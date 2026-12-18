@@ -56,9 +56,33 @@ do_install() {
     else
       kpackagetool6 -t Plasma/Applet -i "${PLASMOID_DIR}" || true
     fi
+
+    # Automatically add the widget to the primary KDE panel if not already present
+    QDBUS_BIN="$(command -v qdbus6 || command -v qdbus || true)"
+    if [[ -n "${QDBUS_BIN}" ]] && pgrep -x plasmashell >/dev/null 2>&1; then
+      "${QDBUS_BIN}" org.kde.plasmashell /PlasmaShell org.kde.PlasmaShell.evaluateScript "
+        var ps = panels();
+        var exists = false;
+        for (var i = 0; i < ps.length; i++) {
+          var ws = ps[i].widgets();
+          for (var j = 0; j < ws.length; j++) {
+            if (ws[j].type === '${PLASMOID_ID}') { exists = true; break; }
+          }
+        }
+        if (!exists && ps.length > 0) {
+          ps[0].addWidget('${PLASMOID_ID}');
+        }
+      " >/dev/null 2>&1 || true
+    fi
   fi
 
-  echo "Done. Start tray now with: /usr/local/bin/linux-thermal-tray &"
+  # Launch tray monitor immediately in the background
+  if [[ -n "${DISPLAY:-}${WAYLAND_DISPLAY:-}" ]]; then
+    pkill -f '^python3 /usr/local/bin/linux-thermal-tray' 2>/dev/null || true
+    setsid -f /usr/local/bin/linux-thermal-tray </dev/null >/dev/null 2>&1 || true
+  fi
+
+  echo "Done. linux-thermal-guard daemon and tray monitor are now active."
 }
 
 do_uninstall() {
