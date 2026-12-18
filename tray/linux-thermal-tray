@@ -97,18 +97,18 @@ def hex_to_rgba(hex_color: str, alpha: int = 255) -> tuple[int, int, int, int]:
 
 
 def draw_thermometer(draw: ImageDraw.ImageDraw, x0: int, y0: int, h: int, color: tuple[int, int, int, int]) -> None:
-    """Draw a crisp thermometer glyph inside the pill badge."""
-    bulb_r = max(4, h // 5)
-    stem_w = max(3, bulb_r - 1)
-    cx = x0 + bulb_r + 2
+    """Draw a crisp, bold thermometer glyph inside the badge."""
+    bulb_r = 5
+    stem_w = 4
+    cx = x0 + bulb_r + 1
     bulb_cy = y0 + h - bulb_r - 1
     stem_top = y0 + 2
     stem_bot = bulb_cy - bulb_r + 2
 
-    # Stem outline/fill
+    # Stem
     draw.rounded_rectangle(
-        [cx - stem_w // 2 - 1, stem_top, cx + stem_w // 2 + 1, stem_bot + 2],
-        radius=stem_w // 2 + 1,
+        [cx - stem_w // 2, stem_top, cx + stem_w // 2, stem_bot + 2],
+        radius=stem_w // 2,
         fill=color,
     )
     # Bulb
@@ -116,35 +116,40 @@ def draw_thermometer(draw: ImageDraw.ImageDraw, x0: int, y0: int, h: int, color:
         [cx - bulb_r, bulb_cy - bulb_r, cx + bulb_r, bulb_cy + bulb_r],
         fill=color,
     )
-    # Inner tick marks on right side
-    tick_x0 = cx + stem_w // 2 + 3
-    tick_x1 = tick_x0 + 3
-    for frac in (0.22, 0.44, 0.66):
-        ty = int(stem_top + (stem_bot - stem_top) * frac)
-        draw.line([(tick_x0, ty), (tick_x1, ty)], fill=color, width=2)
 
 
 def render_pill_icon(temp_c: float | None, state: str | None, out_path: str) -> None:
-    """Render Patricia-style rounded pill badge with thermometer + temperature."""
-    w, h = 96, 48
+    """Render a full-bleed 64x64 rounded badge with thermometer + large temperature."""
+    w, h = 64, 64
     img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
     fg_hex = pick_badge_color(temp_c, state)
-    bg_rgba = hex_to_rgba(fg_hex, 55)
-    border_rgba = hex_to_rgba(fg_hex, 210)
+    bg_rgba = hex_to_rgba(fg_hex, 190)
+    border_rgba = hex_to_rgba(fg_hex, 255)
     fg_rgba = (255, 255, 255, 255)
 
-    draw.rounded_rectangle([1, 4, w - 2, h - 5], radius=18, fill=bg_rgba, outline=border_rgba, width=2)
-    draw_thermometer(draw, x0=7, y0=9, h=30, color=fg_rgba)
+    draw.rounded_rectangle([1, 1, 62, 62], radius=14, fill=bg_rgba, outline=border_rgba, width=2)
+    draw_thermometer(draw, x0=4, y0=10, h=44, color=fg_rgba)
 
-    label = f"{int(round(temp_c))}°" if temp_c is not None else "--°"
-    font = load_badge_font(23 if len(label) <= 3 else 19)
+    if temp_c is None:
+        label = "--"
+        font_size = 28
+    else:
+        val = int(round(temp_c))
+        if val >= 100:
+            label = str(val)
+            font_size = 22
+        else:
+            label = f"{val}°"
+            font_size = 26
+
+    font = load_badge_font(font_size)
     bbox = draw.textbbox((0, 0), label, font=font)
     tw = bbox[2] - bbox[0]
     th = bbox[3] - bbox[1]
-    tx = 28 + max(0, (w - 32 - tw) // 2)
-    ty = (h - th) // 2 - bbox[1] - 1
+    tx = 18 + max(0, (44 - tw) // 2) - bbox[0]
+    ty = (h - th) // 2 - bbox[1]
     draw.text((tx, ty), label, font=font, fill=fg_rgba)
 
     img.save(out_path, "PNG")
