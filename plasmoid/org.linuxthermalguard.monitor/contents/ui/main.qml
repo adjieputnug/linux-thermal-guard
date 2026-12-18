@@ -20,9 +20,8 @@ PlasmoidItem {
     property string boostText: "--"
     property string tctlLimitText: "--"
 
-    Plasmoid.title: "Linux Thermal Monitor"
-    Plasmoid.toolTipMainText: "Linux Thermal Guard (" + guardState + ")"
-    Plasmoid.toolTipSubText: "CPU: " + cpuTempText + " (Limit " + tctlLimitText + ") | GPU: " + gpuTempText + " | NVMe: " + nvmeTempText + "\nBoost: " + boostText + " | EPP: " + eppMode + " | Profile: " + powerProfile
+    toolTipMainText: "Linux Thermal Guard (" + guardState + ")"
+    toolTipSubText: "CPU: " + cpuTempText + " (Limit " + tctlLimitText + ") | GPU: " + gpuTempText + " | NVMe: " + nvmeTempText + "\nBoost: " + boostText + " | EPP: " + eppMode + " | Profile: " + powerProfile
 
     function statusColor() {
         if (guardState === "CRITICAL" || guardState === "COOLING" || cpuTempValue >= 85) {

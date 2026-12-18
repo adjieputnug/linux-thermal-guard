@@ -8,7 +8,7 @@
         ],
         "Category": "System Information",
         "Description": "Displays CPU/GPU/NVMe temperatures, fan speed, and thermal guard state in the panel",
-        "Icon": "sensors-temperature-symbolic",
+        "Icon": "temperature-normal",
         "Id": "org.linuxthermalguard.monitor",
         "Name": "Linux Thermal Monitor",
         "Version": "1.0"
