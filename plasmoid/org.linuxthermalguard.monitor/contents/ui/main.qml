@@ -289,6 +289,11 @@ PlasmoidItem {
                     font.pointSize: Math.max(8, Kirigami.Theme.smallFont.pointSize)
                 }
             }
+
+            Item {
+                Layout.fillHeight: true
+                visible: !root.inPanel
+            }
         }
     }
 }
