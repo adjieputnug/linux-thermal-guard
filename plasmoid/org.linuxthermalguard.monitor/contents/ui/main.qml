@@ -13,18 +13,30 @@ PlasmoidItem {
     property string statusUrl: "http://127.0.0.1:47321/status.json"
     property double cpuTempValue: -1
     property string cpuTempText: "--°C"
-    property string gpuTempText: "--"
-    property string nvmeTempText: "--"
-    property string fanRpmText: "N/A"
+    property string gpuTempText: ""
+    property string nvmeTempText: ""
+    property string fanRpmText: ""
+    property bool hasGpu: false
+    property bool hasNvme: false
+    property bool hasFan: false
+    property bool hasEpp: false
     property string guardState: "UNKNOWN"
     property string backendName: "--"
     property string powerProfile: "--"
-    property string eppMode: "--"
+    property string eppMode: ""
     property string boostText: "--"
     property string tctlLimitText: "--"
 
     toolTipMainText: "Linux Thermal Guard (" + guardState + ")"
-    toolTipSubText: "CPU: " + cpuTempText + " (Limit " + tctlLimitText + ") | GPU: " + gpuTempText + " | NVMe: " + nvmeTempText + "\nBoost: " + boostText + " | EPP: " + eppMode + " | Profile: " + powerProfile
+    toolTipSubText: {
+        var line1 = "CPU: " + cpuTempText + " (Limit " + tctlLimitText + ")"
+        if (hasGpu) line1 += " | GPU: " + gpuTempText
+        if (hasNvme) line1 += " | NVMe: " + nvmeTempText
+        if (hasFan) line1 += " | Fan: " + fanRpmText
+        var line2 = "Boost: " + boostText + " | Profile: " + powerProfile
+        if (hasEpp) line2 += " | EPP: " + eppMode
+        return line1 + "\n" + line2
+    }
 
     function statusColor() {
         if (guardState === "CRITICAL" || guardState === "COOLING" || cpuTempValue >= 85) {
@@ -60,12 +72,21 @@ PlasmoidItem {
                                 gpuStr += " (" + Number(data.gpu_power_w).toFixed(1) + "W)"
                             }
                             gpuTempText = gpuStr
+                            hasGpu = true
+                        } else {
+                            hasGpu = false
                         }
                         if (data.nvme_temp_c !== null && data.nvme_temp_c !== undefined) {
                             nvmeTempText = Math.round(Number(data.nvme_temp_c)) + "°C"
+                            hasNvme = true
+                        } else {
+                            hasNvme = false
                         }
                         if (data.fan_rpm !== null && data.fan_rpm !== undefined) {
                             fanRpmText = data.fan_rpm + " RPM"
+                            hasFan = true
+                        } else {
+                            hasFan = false
                         }
                         if (data.state) {
                             guardState = String(data.state).toUpperCase()
@@ -76,8 +97,11 @@ PlasmoidItem {
                         if (data.power_profile) {
                             powerProfile = String(data.power_profile)
                         }
-                        if (data.epp) {
+                        if (data.epp && String(data.epp) !== "unknown") {
                             eppMode = String(data.epp)
+                            hasEpp = true
+                        } else {
+                            hasEpp = false
                         }
                         if (data.boost !== null && data.boost !== undefined) {
                             boostText = (Number(data.boost) === 1) ? "ON" : "OFF"
@@ -145,13 +169,18 @@ PlasmoidItem {
     }
 
     fullRepresentation: Item {
-        Layout.minimumWidth: Kirigami.Units.gridUnit * 16
-        Layout.minimumHeight: Kirigami.Units.gridUnit * 11
-        Layout.preferredWidth: Kirigami.Units.gridUnit * 18
-        Layout.preferredHeight: Kirigami.Units.gridUnit * 12
+        implicitWidth: contentCol.implicitWidth + Kirigami.Units.largeSpacing * 2
+        implicitHeight: contentCol.implicitHeight + Kirigami.Units.largeSpacing * 2
+        Layout.minimumWidth: implicitWidth
+        Layout.minimumHeight: implicitHeight
+        Layout.preferredWidth: implicitWidth
+        Layout.preferredHeight: implicitHeight
 
         ColumnLayout {
-            anchors.fill: parent
+            id: contentCol
+            anchors.top: parent.top
+            anchors.left: parent.left
+            anchors.right: parent.right
             anchors.margins: Kirigami.Units.largeSpacing
             spacing: Kirigami.Units.smallSpacing
 
@@ -178,14 +207,14 @@ PlasmoidItem {
                     color: root.statusColor()
                 }
 
-                PlasmaComponents.Label { text: "GPU Temp:"; opacity: 0.75 }
-                PlasmaComponents.Label { text: root.gpuTempText; font.bold: true }
+                PlasmaComponents.Label { text: "GPU Temp:"; opacity: 0.75; visible: root.hasGpu }
+                PlasmaComponents.Label { text: root.gpuTempText; font.bold: true; visible: root.hasGpu }
 
-                PlasmaComponents.Label { text: "NVMe Temp:"; opacity: 0.75 }
-                PlasmaComponents.Label { text: root.nvmeTempText }
+                PlasmaComponents.Label { text: "NVMe Temp:"; opacity: 0.75; visible: root.hasNvme }
+                PlasmaComponents.Label { text: root.nvmeTempText; visible: root.hasNvme }
 
-                PlasmaComponents.Label { text: "Fan Speed:"; opacity: 0.75 }
-                PlasmaComponents.Label { text: root.fanRpmText }
+                PlasmaComponents.Label { text: "Fan Speed:"; opacity: 0.75; visible: root.hasFan }
+                PlasmaComponents.Label { text: root.fanRpmText; visible: root.hasFan }
 
                 PlasmaComponents.Label { text: "Guard State:"; opacity: 0.75 }
                 PlasmaComponents.Label {
@@ -200,8 +229,8 @@ PlasmoidItem {
                 PlasmaComponents.Label { text: "CPU Boost:"; opacity: 0.75 }
                 PlasmaComponents.Label { text: root.boostText }
 
-                PlasmaComponents.Label { text: "EPP:"; opacity: 0.75 }
-                PlasmaComponents.Label { text: root.eppMode }
+                PlasmaComponents.Label { text: "EPP:"; opacity: 0.75; visible: root.hasEpp }
+                PlasmaComponents.Label { text: root.eppMode; visible: root.hasEpp }
             }
         }
     }

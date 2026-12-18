@@ -391,18 +391,30 @@ class LinuxThermalTray:
         tooltip_lines = [
             f"Linux Thermal Guard [{state_str}] ({backend})",
             f"CPU: {cpu_str} (Limit {limit_c}°C)",
-            f"GPU: {gpu_str}{ppt_str} | NVMe: {nvme_str}",
-            f"Boost: {boost_str} | EPP: {epp} | Profile: {profile}",
         ]
+        extra_parts = []
+        if gpu_temp is not None:
+            extra_parts.append(f"GPU: {gpu_str}{ppt_str}")
+        if nvme_temp is not None:
+            extra_parts.append(f"NVMe: {nvme_str}")
         if fan_rpm is not None:
-            tooltip_lines.append(f"Fan: {fan_str}")
+            extra_parts.append(f"Fan: {fan_str}")
+        if extra_parts:
+            tooltip_lines.append(" | ".join(extra_parts))
+        tooltip_lines.append(f"Boost: {boost_str} | EPP: {epp} | Profile: {profile}")
         self.indicator.set_title("\n".join(tooltip_lines))
 
         self.item_header.set_label(f"State: {state_str} ({backend})")
         self.item_cpu.set_label(f"CPU Temp: {cpu_str} (Limit {limit_c}°C)")
-        self.item_gpu.set_label(f"GPU: {gpu_str}{ppt_str}")
-        self.item_nvme.set_label(f"NVMe Temp: {nvme_str}")
-        self.item_fan.set_label(f"Fan Speed: {fan_str}")
+        self.item_gpu.set_visible(gpu_temp is not None)
+        if gpu_temp is not None:
+            self.item_gpu.set_label(f"GPU: {gpu_str}{ppt_str}")
+        self.item_nvme.set_visible(nvme_temp is not None)
+        if nvme_temp is not None:
+            self.item_nvme.set_label(f"NVMe Temp: {nvme_str}")
+        self.item_fan.set_visible(fan_rpm is not None)
+        if fan_rpm is not None:
+            self.item_fan.set_label(f"Fan Speed: {fan_str}")
         self.item_controls.set_label(f"Boost: {boost_str} | EPP: {epp} | {profile}")
 
         self._maybe_notify(state, cpu_temp, limit_c)
