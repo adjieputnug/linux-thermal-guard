@@ -11,6 +11,8 @@ PlasmoidItem {
     Plasmoid.backgroundHints: PlasmaCore.Types.NoBackground | PlasmaCore.Types.ConfigurableBackground
 
     property string statusUrl: "http://127.0.0.1:47321/status.json"
+    property string logsUrl: "http://127.0.0.1:47321/logs"
+    property string logsText: "Loading logs..."
     property double cpuTempValue: -1
     property string cpuTempText: "--°C"
     property string gpuTempText: ""
@@ -118,6 +120,27 @@ PlasmoidItem {
         xhr.send()
     }
 
+    function readLogs() {
+        var xhr = new XMLHttpRequest()
+        xhr.open("GET", logsUrl)
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState === XMLHttpRequest.DONE) {
+                if (xhr.status === 200) {
+                    logsText = xhr.responseText.trim() || "No logs yet."
+                } else {
+                    logsText = "Unable to fetch logs from daemon."
+                }
+            }
+        }
+        xhr.send()
+    }
+
+    onExpandedChanged: {
+        if (expanded) {
+            readLogs()
+        }
+    }
+
     Timer {
         interval: 2000
         running: true
@@ -169,18 +192,14 @@ PlasmoidItem {
     }
 
     fullRepresentation: Item {
-        implicitWidth: contentCol.implicitWidth + Kirigami.Units.largeSpacing * 2
-        implicitHeight: contentCol.implicitHeight + Kirigami.Units.largeSpacing * 2
-        Layout.minimumWidth: implicitWidth
-        Layout.minimumHeight: implicitHeight
-        Layout.preferredWidth: implicitWidth
-        Layout.preferredHeight: implicitHeight
+        Layout.minimumWidth: Kirigami.Units.gridUnit * 20
+        Layout.minimumHeight: Kirigami.Units.gridUnit * 16
+        Layout.preferredWidth: Kirigami.Units.gridUnit * 24
+        Layout.preferredHeight: Kirigami.Units.gridUnit * 20
 
         ColumnLayout {
             id: contentCol
-            anchors.top: parent.top
-            anchors.left: parent.left
-            anchors.right: parent.right
+            anchors.fill: parent
             anchors.margins: Kirigami.Units.largeSpacing
             spacing: Kirigami.Units.smallSpacing
 
@@ -231,6 +250,40 @@ PlasmoidItem {
 
                 PlasmaComponents.Label { text: "EPP:"; opacity: 0.75; visible: root.hasEpp }
                 PlasmaComponents.Label { text: root.eppMode; visible: root.hasEpp }
+            }
+
+            Kirigami.Separator {
+                Layout.fillWidth: true
+                Layout.topMargin: Kirigami.Units.smallSpacing
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+
+                PlasmaComponents.Label {
+                    text: "Daemon Logs"
+                    font.bold: true
+                    Layout.fillWidth: true
+                }
+
+                PlasmaComponents.Button {
+                    text: "Refresh"
+                    icon.name: "view-refresh"
+                    onClicked: root.readLogs()
+                }
+            }
+
+            PlasmaComponents.ScrollView {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+
+                PlasmaComponents.TextArea {
+                    text: root.logsText
+                    readOnly: true
+                    wrapMode: TextEdit.Wrap
+                    font.family: "monospace"
+                    font.pointSize: Math.max(8, Kirigami.Theme.smallFont.pointSize)
+                }
             }
         }
     }
