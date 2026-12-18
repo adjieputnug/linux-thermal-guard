@@ -1,0 +1,17 @@
+{
+    "KPackageStructure": "Plasma/Applet",
+    "KPlugin": {
+        "Authors": [
+            {
+                "Name": "Linux Thermal Guard Contributors"
+            }
+        ],
+        "Category": "System Information",
+        "Description": "Displays CPU/GPU/NVMe temperatures, fan speed, and thermal guard state in the panel",
+        "Icon": "sensors-temperature-symbolic",
+        "Id": "org.linuxthermalguard.monitor",
+        "Name": "Linux Thermal Monitor",
+        "Version": "1.0"
+    },
+    "X-Plasma-API-Minimum-Version": "6.0"
+}

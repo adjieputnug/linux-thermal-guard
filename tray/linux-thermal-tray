@@ -1,0 +1,381 @@
+#!/usr/bin/env python3
+"""Lightweight system tray monitor for linux-thermal-guard.
+
+Renders a rounded pill badge with a thermometer icon and live temperature,
+provides a rich hover tooltip summary, desktop notifications on state
+transitions, and a Details & Logs viewer.
+"""
+
+import json
+import os
+import signal
+import subprocess
+import urllib.request
+from pathlib import Path
+
+import gi
+
+gi.require_version("Gtk", "3.0")
+gi.require_version("Notify", "0.7")
+
+try:
+    gi.require_version("AppIndicator3", "0.1")
+    from gi.repository import AppIndicator3 as AppIndicator  # noqa: E402
+except ValueError:
+    gi.require_version("AyatanaAppIndicator3", "0.1")
+    from gi.repository import AyatanaAppIndicator3 as AppIndicator  # noqa: E402
+
+from gi.repository import GLib, Gtk, Notify  # noqa: E402
+from PIL import Image, ImageDraw, ImageFont  # noqa: E402
+
+STATUS_PATH = Path("/run/linux-thermal-guard/status.json")
+STATUS_URL = "http://127.0.0.1:47321/status.json"
+POLL_INTERVAL_SEC = 3
+
+FONT_CANDIDATES = (
+    "/usr/share/fonts/dejavu-sans-fonts/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    "/usr/share/fonts/liberation-sans/LiberationSans-Bold.ttf",
+    "/usr/share/fonts/noto/NotoSans-Bold.ttf",
+)
+
+COLOR_COOL = "#2e86de"      # blue   : < 65 C
+COLOR_NORMAL = "#27ae60"    # green  : 65 - 74 C
+COLOR_WARNING = "#e67e22"   # orange : 75 - 84 C
+COLOR_HOT = "#e74c3c"       # red    : >= 85 C or cooling/critical
+COLOR_UNKNOWN = "#7f8c8d"   # gray   : unavailable
+
+
+def load_badge_font(size: int) -> ImageFont.FreeTypeFont | ImageFont.ImageFont:
+    for path in FONT_CANDIDATES:
+        if os.path.exists(path):
+            try:
+                return ImageFont.truetype(path, size)
+            except OSError:
+                continue
+    try:
+        return ImageFont.load_default(size=size)
+    except TypeError:
+        return ImageFont.load_default()
+
+
+def read_daemon_status() -> dict | None:
+    try:
+        data = json.loads(STATUS_PATH.read_text(encoding="utf-8"))
+        if isinstance(data, dict):
+            return data
+    except (OSError, json.JSONDecodeError):
+        pass
+
+    try:
+        with urllib.request.urlopen(STATUS_URL, timeout=1.5) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            if isinstance(data, dict):
+                return data
+    except Exception:
+        pass
+    return None
+
+
+def pick_badge_color(temp_c: float | None, state: str | None) -> str:
+    if state in ("cooling", "critical"):
+        return COLOR_HOT
+    if temp_c is None:
+        return COLOR_UNKNOWN
+    if temp_c >= 85.0:
+        return COLOR_HOT
+    if temp_c >= 75.0:
+        return COLOR_WARNING
+    if temp_c >= 65.0:
+        return COLOR_NORMAL
+    return COLOR_COOL
+
+
+def hex_to_rgba(hex_color: str, alpha: int = 255) -> tuple[int, int, int, int]:
+    h = hex_color.lstrip("#")
+    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), alpha)
+
+
+def draw_thermometer(draw: ImageDraw.ImageDraw, x0: int, y0: int, h: int, color: tuple[int, int, int, int]) -> None:
+    """Draw a crisp thermometer glyph inside the pill badge."""
+    bulb_r = max(4, h // 5)
+    stem_w = max(3, bulb_r - 1)
+    cx = x0 + bulb_r + 2
+    bulb_cy = y0 + h - bulb_r - 1
+    stem_top = y0 + 2
+    stem_bot = bulb_cy - bulb_r + 2
+
+    # Stem outline/fill
+    draw.rounded_rectangle(
+        [cx - stem_w // 2 - 1, stem_top, cx + stem_w // 2 + 1, stem_bot + 2],
+        radius=stem_w // 2 + 1,
+        fill=color,
+    )
+    # Bulb
+    draw.ellipse(
+        [cx - bulb_r, bulb_cy - bulb_r, cx + bulb_r, bulb_cy + bulb_r],
+        fill=color,
+    )
+    # Inner tick marks on right side
+    tick_x0 = cx + stem_w // 2 + 3
+    tick_x1 = tick_x0 + 3
+    for frac in (0.22, 0.44, 0.66):
+        ty = int(stem_top + (stem_bot - stem_top) * frac)
+        draw.line([(tick_x0, ty), (tick_x1, ty)], fill=color, width=2)
+
+
+def render_pill_icon(temp_c: float | None, state: str | None, out_path: str) -> None:
+    """Render Patricia-style rounded pill badge with thermometer + temperature."""
+    w, h = 96, 48
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+
+    fg_hex = pick_badge_color(temp_c, state)
+    bg_rgba = hex_to_rgba(fg_hex, 55)
+    border_rgba = hex_to_rgba(fg_hex, 210)
+    fg_rgba = (255, 255, 255, 255)
+
+    draw.rounded_rectangle([1, 4, w - 2, h - 5], radius=18, fill=bg_rgba, outline=border_rgba, width=2)
+    draw_thermometer(draw, x0=7, y0=9, h=30, color=fg_rgba)
+
+    label = f"{int(round(temp_c))}°" if temp_c is not None else "--°"
+    font = load_badge_font(23 if len(label) <= 3 else 19)
+    bbox = draw.textbbox((0, 0), label, font=font)
+    tw = bbox[2] - bbox[0]
+    th = bbox[3] - bbox[1]
+    tx = 28 + max(0, (w - 32 - tw) // 2)
+    ty = (h - th) // 2 - bbox[1] - 1
+    draw.text((tx, ty), label, font=font, fill=fg_rgba)
+
+    img.save(out_path, "PNG")
+
+
+class LinuxThermalTray:
+    def __init__(self) -> None:
+        Notify.init("Linux Thermal Guard")
+        self.runtime_dir = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "linux-thermal-tray"
+        self.runtime_dir.mkdir(parents=True, exist_ok=True)
+        self.icon_toggle = False
+        self.notifications_enabled = True
+        self.last_state: str | None = None
+        self.log_window: Gtk.Window | None = None
+        self.log_view: Gtk.TextView | None = None
+        self.detail_label: Gtk.Label | None = None
+
+        initial_icon = str(self.runtime_dir / "icon_0.png")
+        render_pill_icon(None, None, initial_icon)
+
+        self.indicator = AppIndicator.Indicator.new(
+            "linux-thermal-guard",
+            initial_icon,
+            AppIndicator.IndicatorCategory.HARDWARE,
+        )
+        self.indicator.set_status(AppIndicator.IndicatorStatus.ACTIVE)
+        self.indicator.set_title("Linux Thermal Guard: initializing...")
+
+        self._build_menu()
+        self.refresh()
+        GLib.timeout_add_seconds(POLL_INTERVAL_SEC, self._on_timeout)
+
+    def _build_menu(self) -> None:
+        menu = Gtk.Menu()
+
+        self.item_header = Gtk.MenuItem(label="Linux Thermal Guard")
+        self.item_header.set_sensitive(False)
+        menu.append(self.item_header)
+
+        menu.append(Gtk.SeparatorMenuItem())
+
+        self.item_cpu = Gtk.MenuItem(label="CPU Temp: --")
+        self.item_cpu.set_sensitive(False)
+        menu.append(self.item_cpu)
+
+        self.item_gpu = Gtk.MenuItem(label="GPU Temp / Power: --")
+        self.item_gpu.set_sensitive(False)
+        menu.append(self.item_gpu)
+
+        self.item_nvme = Gtk.MenuItem(label="NVMe Temp: --")
+        self.item_nvme.set_sensitive(False)
+        menu.append(self.item_nvme)
+
+        self.item_fan = Gtk.MenuItem(label="Fan Speed: --")
+        self.item_fan.set_sensitive(False)
+        menu.append(self.item_fan)
+
+        self.item_controls = Gtk.MenuItem(label="Boost / EPP / Profile: --")
+        self.item_controls.set_sensitive(False)
+        menu.append(self.item_controls)
+
+        menu.append(Gtk.SeparatorMenuItem())
+
+        self.item_notify = Gtk.CheckMenuItem(label="Desktop Notifications")
+        self.item_notify.set_active(self.notifications_enabled)
+        self.item_notify.connect("toggled", self._on_toggle_notify)
+        menu.append(self.item_notify)
+
+        item_logs = Gtk.MenuItem(label="Details & Logs...")
+        item_logs.connect("activate", self._on_open_logs)
+        menu.append(item_logs)
+
+        menu.append(Gtk.SeparatorMenuItem())
+
+        item_quit = Gtk.MenuItem(label="Quit")
+        item_quit.connect("activate", self._on_quit)
+        menu.append(item_quit)
+
+        menu.show_all()
+        self.indicator.set_menu(menu)
+
+    def _on_toggle_notify(self, widget: Gtk.CheckMenuItem) -> None:
+        self.notifications_enabled = widget.get_active()
+
+    def _on_open_logs(self, _widget: Gtk.MenuItem) -> None:
+        if self.log_window is not None and self.log_window.get_visible():
+            self.log_window.present()
+            self._update_log_window()
+            return
+
+        win = Gtk.Window(title="Linux Thermal Guard — Details & Logs")
+        win.set_default_size(680, 420)
+        win.connect("delete-event", self._on_close_log_window)
+
+        vbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        vbox.set_border_width(10)
+
+        self.detail_label = Gtk.Label(xalign=0)
+        self.detail_label.set_selectable(True)
+        vbox.pack_start(self.detail_label, False, False, 0)
+
+        scrolled = Gtk.ScrolledWindow()
+        scrolled.set_hexpand(True)
+        scrolled.set_vexpand(True)
+        self.log_view = Gtk.TextView()
+        self.log_view.set_editable(False)
+        self.log_view.set_monospace(True)
+        scrolled.add(self.log_view)
+        vbox.pack_start(scrolled, True, True, 0)
+
+        btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+        btn_refresh = Gtk.Button(label="Refresh Logs")
+        btn_refresh.connect("clicked", lambda *_: self._update_log_window())
+        btn_box.pack_end(btn_refresh, False, False, 0)
+        vbox.pack_start(btn_box, False, False, 0)
+
+        win.add(vbox)
+        win.show_all()
+        self.log_window = win
+        self._update_log_window()
+
+    def _on_close_log_window(self, widget: Gtk.Window, _event) -> bool:
+        widget.hide()
+        return True
+
+    def _update_log_window(self) -> None:
+        status = read_daemon_status() or {}
+        if self.detail_label is not None:
+            self.detail_label.set_text(
+                f"Backend: {status.get('backend', '--')} | "
+                f"State: {str(status.get('state', '--')).upper()} | "
+                f"CPU: {status.get('cpu_temp_c', '--')}°C (limit {status.get('tctl_limit_c', '--')}°C) | "
+                f"Boost: {status.get('boost', '--')} | EPP: {status.get('epp', '--')} | "
+                f"Profile: {status.get('power_profile', '--')}"
+            )
+        if self.log_view is not None:
+            try:
+                res = subprocess.run(
+                    ["journalctl", "-u", "linux-thermal-guard.service", "-n", "60", "--no-pager"],
+                    capture_output=True,
+                    text=True,
+                    timeout=4,
+                )
+                text = res.stdout if res.returncode == 0 else (res.stderr or "Unable to read journalctl.")
+            except Exception as exc:
+                text = f"Error reading logs: {exc}"
+            buf = self.log_view.get_buffer()
+            buf.set_text(text)
+
+    def _on_quit(self, _widget: Gtk.MenuItem) -> None:
+        Gtk.main_quit()
+
+    def _on_timeout(self) -> bool:
+        self.refresh()
+        return True
+
+    def _maybe_notify(self, state: str | None, temp_c: float | None, limit_c: int | None) -> None:
+        if state is None:
+            return
+        if self.last_state is not None and state != self.last_state and self.notifications_enabled:
+            title = f"Thermal Guard: {state.upper()}"
+            body = f"CPU {temp_c}°C (limit {limit_c}°C)"
+            urgency = Notify.Urgency.CRITICAL if state in ("cooling", "critical") else Notify.Urgency.NORMAL
+            try:
+                note = Notify.Notification.new(title, body, "sensors-temperature-symbolic")
+                note.set_urgency(urgency)
+                note.show()
+            except Exception:
+                pass
+        self.last_state = state
+
+    def refresh(self) -> None:
+        status = read_daemon_status()
+        if not status:
+            self.indicator.set_title("Linux Thermal Guard: daemon offline")
+            self.item_header.set_label("Linux Thermal Guard (OFFLINE)")
+            return
+
+        cpu_temp = status.get("cpu_temp_c")
+        limit_c = status.get("tctl_limit_c")
+        gpu_temp = status.get("gpu_temp_c")
+        gpu_power = status.get("gpu_power_w")
+        nvme_temp = status.get("nvme_temp_c")
+        fan_rpm = status.get("fan_rpm")
+        state = status.get("state")
+        backend = status.get("backend", "--")
+        boost = status.get("boost")
+        epp = status.get("epp", "--")
+        profile = status.get("power_profile", "--")
+
+        # Alternate filename so AppIndicator3 reloads the updated PNG immediately
+        self.icon_toggle = not self.icon_toggle
+        icon_path = str(self.runtime_dir / f"icon_{int(self.icon_toggle)}.png")
+        render_pill_icon(cpu_temp, state, icon_path)
+        self.indicator.set_icon_full(icon_path, f"CPU {cpu_temp}°C ({state})")
+
+        cpu_str = f"{cpu_temp:.1f}°C" if isinstance(cpu_temp, (int, float)) else "--"
+        gpu_str = f"{gpu_temp:.1f}°C" if isinstance(gpu_temp, (int, float)) else "--"
+        ppt_str = f" / {gpu_power:.1f}W" if isinstance(gpu_power, (int, float)) else ""
+        nvme_str = f"{nvme_temp:.1f}°C" if isinstance(nvme_temp, (int, float)) else "--"
+        fan_str = f"{fan_rpm} RPM" if fan_rpm is not None else "N/A"
+        boost_str = "ON" if boost == 1 else ("OFF" if boost == 0 else "--")
+        state_str = str(state or "--").upper()
+
+        tooltip_lines = [
+            f"Linux Thermal Guard [{state_str}] ({backend})",
+            f"CPU: {cpu_str} (Limit {limit_c}°C)",
+            f"GPU: {gpu_str}{ppt_str} | NVMe: {nvme_str}",
+            f"Boost: {boost_str} | EPP: {epp} | Profile: {profile}",
+        ]
+        if fan_rpm is not None:
+            tooltip_lines.append(f"Fan: {fan_str}")
+        self.indicator.set_title("\n".join(tooltip_lines))
+
+        self.item_header.set_label(f"State: {state_str} ({backend})")
+        self.item_cpu.set_label(f"CPU Temp: {cpu_str} (Limit {limit_c}°C)")
+        self.item_gpu.set_label(f"GPU: {gpu_str}{ppt_str}")
+        self.item_nvme.set_label(f"NVMe Temp: {nvme_str}")
+        self.item_fan.set_label(f"Fan Speed: {fan_str}")
+        self.item_controls.set_label(f"Boost: {boost_str} | EPP: {epp} | {profile}")
+
+        self._maybe_notify(state, cpu_temp, limit_c)
+
+
+def main() -> int:
+    signal.signal(signal.SIGINT, signal.SIG_DFL)
+    signal.signal(signal.SIGTERM, signal.SIG_DFL)
+    LinuxThermalTray()
+    Gtk.main()
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

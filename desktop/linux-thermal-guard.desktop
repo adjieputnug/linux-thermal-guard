@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=Linux Thermal Guard
+Comment=Monitor CPU/GPU temperature and dynamic thermal guard status
+Exec=/usr/local/bin/linux-thermal-tray
+Icon=utilities-system-monitor
+Terminal=false
+Categories=System;Monitor;
+X-GNOME-Autostart-enabled=true

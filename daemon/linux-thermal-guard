@@ -1,0 +1,637 @@
+#!/usr/bin/env python3
+"""Linux Thermal Guard: distro-agnostic dynamic CPU/GPU thermal protection daemon.
+
+Supports AMD Ryzen (k10temp + ryzenadj + cpufreq/EPP), Intel (coretemp + intel_pstate),
+and generic Linux thermal_zone/cpufreq backends with hysteresis hold-ticks,
+atomic JSON status output, and an optional local HTTP endpoint for desktop widgets.
+"""
+
+import argparse
+import glob
+import json
+import os
+import shutil
+import signal
+import subprocess
+import sys
+import threading
+import time
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+
+DEFAULT_CONFIG_FILE = "/etc/linux-thermal-guard.conf"
+STATUS_DIR = "/run/linux-thermal-guard"
+STATUS_FILE = os.path.join(STATUS_DIR, "status.json")
+
+PSTATE_NO_TURBO = "/sys/devices/system/cpu/intel_pstate/no_turbo"
+PSTATE_MAX_PERF = "/sys/devices/system/cpu/intel_pstate/max_perf_pct"
+CPUFREQ_BOOST = "/sys/devices/system/cpu/cpufreq/boost"
+EPP_GLOB = "/sys/devices/system/cpu/cpufreq/policy*/energy_performance_preference"
+
+DEFAULT_CONFIG = {
+    "BACKEND": "auto",
+    "NORMAL_TCTL": 85,
+    "COOL_TCTL": 80,
+    "CRITICAL_TCTL": 75,
+    "HOT_ENTER_C": 85,
+    "HOT_HOLD_TICKS": 2,
+    "CRITICAL_ENTER_C": 92,
+    "CRITICAL_HOLD_TICKS": 2,
+    "COOL_EXIT_C": 65,
+    "COOL_HOLD_TICKS": 15,
+    "POLL_SEC": 4,
+    "REFRESH_TICKS": 15,
+    "TUNED_NORMAL_PROFILE": "auto",
+    "HTTP_ENABLED": 1,
+    "HTTP_HOST": "127.0.0.1",
+    "HTTP_PORT": 47321,
+}
+
+_running = True
+_status_lock = threading.Lock()
+_latest_status_json = b"{}"
+
+
+class _ReusableThreadingHTTPServer(ThreadingHTTPServer):
+    allow_reuse_address = True
+
+
+class _StatusHandler(BaseHTTPRequestHandler):
+    def do_GET(self):
+        if self.path.split("?", 1)[0] != "/status.json":
+            self.send_response(404)
+            self.end_headers()
+            return
+        with _status_lock:
+            payload = _latest_status_json
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("Content-Length", str(len(payload)))
+        self.end_headers()
+        self.wfile.write(payload)
+
+    def log_message(self, format, *args):
+        pass
+
+
+def start_http_server(host, port):
+    """Start background HTTP server serving /status.json."""
+    server = _ReusableThreadingHTTPServer((host, port), _StatusHandler)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    return server
+
+
+def _handle_signal(signum, frame):
+    global _running
+    _running = False
+
+
+def load_config(path):
+    """Parse KEY=VALUE config file, ignoring comments and surrounding quotes."""
+    cfg = dict(DEFAULT_CONFIG)
+    if not path or not os.path.isfile(path):
+        return cfg
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            for raw_line in f:
+                line = raw_line.strip()
+                if not line or line.startswith("#") or "=" not in line:
+                    continue
+                key, val = line.split("=", 1)
+                key = key.strip()
+                val = val.strip()
+                if len(val) >= 2 and (
+                    (val[0] == '"' and val[-1] == '"') or (val[0] == "'" and val[-1] == "'")
+                ):
+                    val = val[1:-1]
+                if key not in cfg:
+                    continue
+                if isinstance(DEFAULT_CONFIG[key], int):
+                    try:
+                        cfg[key] = int(val)
+                    except ValueError:
+                        pass
+                else:
+                    cfg[key] = val
+    except OSError:
+        pass
+    return cfg
+
+
+def read_text(path):
+    if not path:
+        return None
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            return f.read().strip()
+    except OSError:
+        return None
+
+
+def read_int(path):
+    txt = read_text(path)
+    if txt is None:
+        return None
+    try:
+        return int(txt)
+    except ValueError:
+        return None
+
+
+def write_sysfs(path, value):
+    if not path or not os.path.exists(path):
+        return False
+    try:
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(str(value))
+        return True
+    except OSError:
+        return False
+
+
+def discover_sensors():
+    """Discover hwmon and thermal_zone sensor paths."""
+    sensors = {}
+    for hwmon_dir in sorted(glob.glob("/sys/class/hwmon/hwmon*")):
+        name = read_text(os.path.join(hwmon_dir, "name"))
+        if not name:
+            continue
+        if name == "k10temp" and "k10temp" not in sensors:
+            p = os.path.join(hwmon_dir, "temp1_input")
+            if os.path.exists(p):
+                sensors["k10temp"] = p
+        elif name == "coretemp" and "coretemp" not in sensors:
+            p = os.path.join(hwmon_dir, "temp1_input")
+            if os.path.exists(p):
+                sensors["coretemp"] = p
+        elif name == "dell_smm":
+            if "dell_smm_cpu" not in sensors:
+                p = os.path.join(hwmon_dir, "temp1_input")
+                if os.path.exists(p):
+                    sensors["dell_smm_cpu"] = p
+            if "fan_rpm" not in sensors:
+                p = os.path.join(hwmon_dir, "fan1_input")
+                if os.path.exists(p):
+                    sensors["fan_rpm"] = p
+        elif name == "amdgpu":
+            if "amdgpu_temp" not in sensors:
+                p = os.path.join(hwmon_dir, "temp1_input")
+                if os.path.exists(p):
+                    sensors["amdgpu_temp"] = p
+            if "amdgpu_power" not in sensors:
+                for p_name in ("power1_average", "power1_input"):
+                    p = os.path.join(hwmon_dir, p_name)
+                    if os.path.exists(p):
+                        sensors["amdgpu_power"] = p
+                        break
+        elif name == "nvme" and "nvme_temp" not in sensors:
+            p = os.path.join(hwmon_dir, "temp1_input")
+            if os.path.exists(p):
+                sensors["nvme_temp"] = p
+
+        if "fan_rpm" not in sensors:
+            fan_p = os.path.join(hwmon_dir, "fan1_input")
+            if os.path.exists(fan_p):
+                sensors["fan_rpm"] = fan_p
+
+    for tz in sorted(glob.glob("/sys/class/thermal/thermal_zone*/temp")):
+        if read_int(tz) is not None:
+            sensors["thermal_zone"] = tz
+            break
+
+    return sensors
+
+
+def detect_backend(configured, sensors):
+    """Resolve active CPU backend: amd, intel, or generic."""
+    if configured in ("amd", "intel", "generic"):
+        return configured
+    if "k10temp" in sensors:
+        return "amd"
+    if "coretemp" in sensors or os.path.exists(PSTATE_NO_TURBO):
+        return "intel"
+    return "generic"
+
+
+def read_cpu_temp(backend, sensors):
+    """Return CPU temperature in Celsius (float) or None."""
+    if backend == "amd":
+        raw = read_int(sensors.get("k10temp"))
+    elif backend == "intel":
+        raw = read_int(sensors.get("coretemp"))
+        if raw is None:
+            raw = read_int(sensors.get("dell_smm_cpu"))
+    else:
+        raw = None
+
+    if raw is None:
+        for key in ("k10temp", "coretemp", "dell_smm_cpu", "thermal_zone"):
+            raw = read_int(sensors.get(key))
+            if raw is not None:
+                break
+
+    if raw is None:
+        return None
+    return round(raw / 1000.0, 1)
+
+
+def read_extra_sensors(sensors):
+    """Read optional GPU temp/power, NVMe temp, and Fan RPM."""
+    raw_gpu = read_int(sensors.get("amdgpu_temp"))
+    gpu_temp = round(raw_gpu / 1000.0, 1) if raw_gpu is not None else None
+
+    raw_ppt = read_int(sensors.get("amdgpu_power"))
+    gpu_power_w = round(raw_ppt / 1_000_000.0, 1) if raw_ppt is not None else None
+
+    raw_nvme = read_int(sensors.get("nvme_temp"))
+    nvme_temp = round(raw_nvme / 1000.0, 1) if raw_nvme is not None else None
+
+    fan_rpm = read_int(sensors.get("fan_rpm"))
+    return gpu_temp, gpu_power_w, nvme_temp, fan_rpm
+
+
+def get_tuned_profile():
+    if not shutil.which("tuned-adm"):
+        return "none"
+    try:
+        res = subprocess.run(
+            ["tuned-adm", "active"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        if res.returncode == 0 and ": " in res.stdout:
+            return res.stdout.strip().split(": ", 1)[1].strip()
+    except (OSError, subprocess.SubprocessError):
+        pass
+    return "unknown"
+
+
+def ensure_tuned_normal_profile(setting):
+    if not setting or not shutil.which("tuned-adm"):
+        return
+    target = setting
+    if setting == "auto":
+        try:
+            res = subprocess.run(
+                ["tuned-adm", "list"],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            lines = res.stdout.splitlines() if res.returncode == 0 else []
+            names = {
+                ln[2:].split()[0]
+                for ln in lines
+                if ln.startswith("- ") and len(ln) > 2
+            }
+            if "balanced-bazzite" in names:
+                target = "balanced-bazzite"
+            elif "balanced" in names:
+                target = "balanced"
+            else:
+                target = ""
+        except (OSError, subprocess.SubprocessError):
+            target = ""
+    if not target:
+        return
+    if get_tuned_profile() != target:
+        try:
+            subprocess.run(
+                ["tuned-adm", "profile", target],
+                capture_output=True,
+                text=True,
+                timeout=8,
+            )
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+
+def get_power_profile():
+    """Read active power profile via PowerProfiles D-Bus, fallback to tuned-adm."""
+    if shutil.which("gdbus"):
+        try:
+            res = subprocess.run(
+                [
+                    "gdbus",
+                    "call",
+                    "--system",
+                    "--dest",
+                    "net.hadess.PowerProfiles",
+                    "--object-path",
+                    "/net/hadess/PowerProfiles",
+                    "--method",
+                    "org.freedesktop.DBus.Properties.Get",
+                    "net.hadess.PowerProfiles",
+                    "ActiveProfile",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=3,
+            )
+            if res.returncode == 0 and "'" in res.stdout:
+                return res.stdout.strip().split("'")[1]
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return get_tuned_profile()
+
+
+def set_power_profile(profile):
+    """Set power profile via PowerProfiles D-Bus, fallback to tuned-adm."""
+    if shutil.which("gdbus"):
+        try:
+            res = subprocess.run(
+                [
+                    "gdbus",
+                    "call",
+                    "--system",
+                    "--dest",
+                    "net.hadess.PowerProfiles",
+                    "--object-path",
+                    "/net/hadess/PowerProfiles",
+                    "--method",
+                    "org.freedesktop.DBus.Properties.Set",
+                    "net.hadess.PowerProfiles",
+                    "ActiveProfile",
+                    f"<'{profile}'>",
+                ],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            if res.returncode == 0:
+                return True
+        except (OSError, subprocess.SubprocessError):
+            pass
+
+    if shutil.which("tuned-adm"):
+        tuned_profile = "powersave" if profile == "power-saver" else "balanced"
+        try:
+            res = subprocess.run(
+                ["tuned-adm", "profile", tuned_profile],
+                capture_output=True,
+                text=True,
+                timeout=5,
+            )
+            return res.returncode == 0
+        except (OSError, subprocess.SubprocessError):
+            pass
+    return False
+
+
+def set_epp(val):
+    for path in glob.glob(EPP_GLOB):
+        write_sysfs(path, val)
+
+
+def get_epp():
+    val = read_text("/sys/devices/system/cpu/cpufreq/policy0/energy_performance_preference")
+    return val if val else "unknown"
+
+
+def get_boost(backend):
+    if backend == "intel":
+        no_turbo = read_int(PSTATE_NO_TURBO)
+        if no_turbo is not None:
+            return 0 if no_turbo == 1 else 1
+    b = read_int(CPUFREQ_BOOST)
+    return b if b is not None else 0
+
+
+def run_ryzenadj(tctl_limit):
+    if not shutil.which("ryzenadj"):
+        return False
+    try:
+        res = subprocess.run(
+            ["ryzenadj", f"--tctl-temp={int(tctl_limit)}"],
+            capture_output=True,
+            text=True,
+            timeout=5,
+        )
+        return res.returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def apply_state(backend, state, cfg, is_startup=False):
+    """Apply hardware thermal controls for the target state."""
+    if state == "critical":
+        tctl_limit = cfg["CRITICAL_TCTL"]
+        if backend == "amd":
+            run_ryzenadj(tctl_limit)
+            set_epp("power")
+            write_sysfs(CPUFREQ_BOOST, 0)
+        elif backend == "intel":
+            set_power_profile("power-saver")
+            write_sysfs(PSTATE_NO_TURBO, 1)
+            write_sysfs(PSTATE_MAX_PERF, 65)
+        else:
+            set_power_profile("power-saver")
+            write_sysfs(CPUFREQ_BOOST, 0)
+        return tctl_limit
+
+    if state == "cooling":
+        tctl_limit = cfg["COOL_TCTL"]
+        if backend == "amd":
+            run_ryzenadj(tctl_limit)
+            set_epp("balance_power")
+            write_sysfs(CPUFREQ_BOOST, 0)
+        elif backend == "intel":
+            set_power_profile("power-saver")
+            write_sysfs(PSTATE_NO_TURBO, 1)
+            write_sysfs(PSTATE_MAX_PERF, 80)
+        else:
+            set_power_profile("power-saver")
+            write_sysfs(CPUFREQ_BOOST, 0)
+        return tctl_limit
+
+    # normal
+    tctl_limit = cfg["NORMAL_TCTL"]
+    if is_startup:
+        ensure_tuned_normal_profile(cfg["TUNED_NORMAL_PROFILE"])
+    if backend == "amd":
+        write_sysfs(CPUFREQ_BOOST, 1)
+        set_epp("balance_performance")
+        run_ryzenadj(tctl_limit)
+    elif backend == "intel":
+        set_power_profile("balanced")
+        write_sysfs(PSTATE_NO_TURBO, 0)
+        write_sysfs(PSTATE_MAX_PERF, 100)
+    else:
+        set_power_profile("balanced")
+        write_sysfs(CPUFREQ_BOOST, 1)
+    return tctl_limit
+
+
+def write_status_atomic(data):
+    global _latest_status_json
+    os.makedirs(STATUS_DIR, exist_ok=True)
+    encoded = (json.dumps(data, indent=2) + "\n").encode("utf-8")
+    with _status_lock:
+        _latest_status_json = encoded
+    tmp_path = f"{STATUS_FILE}.tmp.{os.getpid()}"
+    with open(tmp_path, "wb") as f:
+        f.write(encoded)
+    os.replace(tmp_path, STATUS_FILE)
+
+
+def build_status(backend, state, cpu_temp, tctl_limit, sensors, cached_profile):
+    gpu_temp, gpu_power_w, nvme_temp, fan_rpm = read_extra_sensors(sensors)
+    return {
+        "backend": backend,
+        "state": state,
+        "cpu_temp_c": cpu_temp,
+        "tctl_c": cpu_temp,
+        "tctl_limit_c": tctl_limit,
+        "gpu_temp_c": gpu_temp,
+        "gpu_power_w": gpu_power_w,
+        "nvme_temp_c": nvme_temp,
+        "fan_rpm": fan_rpm,
+        "boost": get_boost(backend),
+        "epp": get_epp(),
+        "power_profile": cached_profile,
+        "tuned_profile": cached_profile,
+        "hot_enter_c": None,
+        "critical_enter_c": None,
+        "cool_exit_c": None,
+        "timestamp": datetime.now(timezone.utc).astimezone().isoformat(timespec="seconds"),
+    }
+
+
+def main():
+    parser = argparse.ArgumentParser(description="Linux Thermal Guard Daemon")
+    parser.add_argument("--config", default=DEFAULT_CONFIG_FILE, help="Path to config file")
+    parser.add_argument("--once", action="store_true", help="Run one cycle and exit")
+    parser.add_argument("--status", action="store_true", help="Print current status JSON and exit")
+    args = parser.parse_args()
+
+    if args.status:
+        if os.path.exists(STATUS_FILE):
+            with open(STATUS_FILE, "r", encoding="utf-8") as f:
+                print(f.read(), end="")
+            return 0
+        print(json.dumps({"error": "status file not found"}))
+        return 1
+
+    signal.signal(signal.SIGTERM, _handle_signal)
+    signal.signal(signal.SIGINT, _handle_signal)
+
+    cfg = load_config(args.config)
+    sensors = discover_sensors()
+    backend = detect_backend(cfg["BACKEND"], sensors)
+
+    state = "normal"
+    hot_ticks = 0
+    critical_ticks = 0
+    cool_ticks = 0
+    refresh_counter = 0
+
+    tctl_limit = apply_state(backend, state, cfg, is_startup=True)
+    cached_profile = get_power_profile()
+
+    cpu_temp = read_cpu_temp(backend, sensors)
+    status = build_status(backend, state, cpu_temp, tctl_limit, sensors, cached_profile)
+    status["hot_enter_c"] = cfg["HOT_ENTER_C"]
+    status["critical_enter_c"] = cfg["CRITICAL_ENTER_C"]
+    status["cool_exit_c"] = cfg["COOL_EXIT_C"]
+    write_status_atomic(status)
+
+    if args.once:
+        print(json.dumps(status, indent=2))
+        return 0
+
+    print(
+        f"linux-thermal-guard: started (backend={backend}, state={state}, limit={tctl_limit}C)",
+        flush=True,
+    )
+
+    server = None
+    if cfg["HTTP_ENABLED"]:
+        try:
+            server = start_http_server(cfg["HTTP_HOST"], cfg["HTTP_PORT"])
+        except OSError as exc:
+            print(f"linux-thermal-guard: warning HTTP server disabled ({exc})", file=sys.stderr, flush=True)
+
+    try:
+        while _running:
+            time.sleep(cfg["POLL_SEC"])
+            if not _running:
+                break
+
+            cpu_temp = read_cpu_temp(backend, sensors)
+            if cpu_temp is not None:
+                if cpu_temp >= cfg["CRITICAL_ENTER_C"]:
+                    critical_ticks += 1
+                    hot_ticks += 1
+                    cool_ticks = 0
+                elif cpu_temp >= cfg["HOT_ENTER_C"]:
+                    hot_ticks += 1
+                    critical_ticks = 0
+                    cool_ticks = 0
+                elif cpu_temp <= cfg["COOL_EXIT_C"]:
+                    cool_ticks += 1
+                    hot_ticks = 0
+                    critical_ticks = 0
+                else:
+                    hot_ticks = 0
+                    critical_ticks = 0
+                    cool_ticks = 0
+
+                if state != "critical" and critical_ticks >= cfg["CRITICAL_HOLD_TICKS"]:
+                    state = "critical"
+                    hot_ticks = 0
+                    critical_ticks = 0
+                    cool_ticks = 0
+                    tctl_limit = apply_state(backend, state, cfg)
+                    cached_profile = get_power_profile()
+                    print(
+                        f"linux-thermal-guard: temp={cpu_temp}C >= {cfg['CRITICAL_ENTER_C']}C -> critical (limit={tctl_limit}C)",
+                        flush=True,
+                    )
+                elif state == "normal" and hot_ticks >= cfg["HOT_HOLD_TICKS"]:
+                    state = "cooling"
+                    hot_ticks = 0
+                    critical_ticks = 0
+                    cool_ticks = 0
+                    tctl_limit = apply_state(backend, state, cfg)
+                    cached_profile = get_power_profile()
+                    print(
+                        f"linux-thermal-guard: temp={cpu_temp}C >= {cfg['HOT_ENTER_C']}C -> cooling (limit={tctl_limit}C)",
+                        flush=True,
+                    )
+                elif state != "normal" and cool_ticks >= cfg["COOL_HOLD_TICKS"]:
+                    state = "normal"
+                    hot_ticks = 0
+                    critical_ticks = 0
+                    cool_ticks = 0
+                    tctl_limit = apply_state(backend, state, cfg)
+                    cached_profile = get_power_profile()
+                    print(
+                        f"linux-thermal-guard: temp={cpu_temp}C <= {cfg['COOL_EXIT_C']}C -> normal (limit={tctl_limit}C)",
+                        flush=True,
+                    )
+
+            refresh_counter += 1
+            if refresh_counter >= cfg["REFRESH_TICKS"]:
+                refresh_counter = 0
+                if backend == "amd":
+                    run_ryzenadj(tctl_limit)
+                cached_profile = get_power_profile()
+
+            status = build_status(backend, state, cpu_temp, tctl_limit, sensors, cached_profile)
+            status["hot_enter_c"] = cfg["HOT_ENTER_C"]
+            status["critical_enter_c"] = cfg["CRITICAL_ENTER_C"]
+            status["cool_exit_c"] = cfg["COOL_EXIT_C"]
+            write_status_atomic(status)
+    finally:
+        if server is not None:
+            server.shutdown()
+            server.server_close()
+
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

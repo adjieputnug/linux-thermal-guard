@@ -1,0 +1,206 @@
+import QtQuick
+import QtQuick.Layouts
+import org.kde.plasma.plasmoid
+import org.kde.plasma.components as PlasmaComponents
+import org.kde.kirigami as Kirigami
+
+PlasmoidItem {
+    id: root
+
+    property string statusUrl: "http://127.0.0.1:47321/status.json"
+    property double cpuTempValue: -1
+    property string cpuTempText: "--°C"
+    property string gpuTempText: "--"
+    property string nvmeTempText: "--"
+    property string fanRpmText: "N/A"
+    property string guardState: "UNKNOWN"
+    property string backendName: "--"
+    property string powerProfile: "--"
+    property string eppMode: "--"
+    property string boostText: "--"
+    property string tctlLimitText: "--"
+
+    Plasmoid.title: "Linux Thermal Monitor"
+    Plasmoid.toolTipMainText: "Linux Thermal Guard (" + guardState + ")"
+    Plasmoid.toolTipSubText: "CPU: " + cpuTempText + " (Limit " + tctlLimitText + ") | GPU: " + gpuTempText + " | NVMe: " + nvmeTempText + "\nBoost: " + boostText + " | EPP: " + eppMode + " | Profile: " + powerProfile
+
+    function statusColor() {
+        if (guardState === "CRITICAL" || guardState === "COOLING" || cpuTempValue >= 85) {
+            return "#ef4444"
+        }
+        if (cpuTempValue >= 75) {
+            return "#f59e0b"
+        }
+        if (cpuTempValue >= 65) {
+            return "#22c55e"
+        }
+        if (cpuTempValue >= 0) {
+            return "#38bdf8"
+        }
+        return Kirigami.Theme.textColor
+    }
+
+    function readStatus() {
+        var xhr = new XMLHttpRequest()
+        xhr.open("GET", statusUrl)
+        xhr.onreadystatechange = function() {
+            if (xhr.readyState === XMLHttpRequest.DONE) {
+                if (xhr.status === 200) {
+                    try {
+                        var data = JSON.parse(xhr.responseText)
+                        if (data.cpu_temp_c !== null && data.cpu_temp_c !== undefined) {
+                            cpuTempValue = Number(data.cpu_temp_c)
+                            cpuTempText = Math.round(cpuTempValue) + "°C"
+                        }
+                        if (data.gpu_temp_c !== null && data.gpu_temp_c !== undefined) {
+                            var gpuStr = Math.round(Number(data.gpu_temp_c)) + "°C"
+                            if (data.gpu_power_w !== null && data.gpu_power_w !== undefined) {
+                                gpuStr += " (" + Number(data.gpu_power_w).toFixed(1) + "W)"
+                            }
+                            gpuTempText = gpuStr
+                        }
+                        if (data.nvme_temp_c !== null && data.nvme_temp_c !== undefined) {
+                            nvmeTempText = Math.round(Number(data.nvme_temp_c)) + "°C"
+                        }
+                        if (data.fan_rpm !== null && data.fan_rpm !== undefined) {
+                            fanRpmText = data.fan_rpm + " RPM"
+                        }
+                        if (data.state) {
+                            guardState = String(data.state).toUpperCase()
+                        }
+                        if (data.backend) {
+                            backendName = String(data.backend)
+                        }
+                        if (data.power_profile) {
+                            powerProfile = String(data.power_profile)
+                        }
+                        if (data.epp) {
+                            eppMode = String(data.epp)
+                        }
+                        if (data.boost !== null && data.boost !== undefined) {
+                            boostText = (Number(data.boost) === 1) ? "ON" : "OFF"
+                        }
+                        if (data.tctl_limit_c !== null && data.tctl_limit_c !== undefined) {
+                            tctlLimitText = data.tctl_limit_c + "°C"
+                        }
+                    } catch (e) {
+                        // ignore transient parse errors
+                    }
+                }
+            }
+        }
+        xhr.send()
+    }
+
+    Timer {
+        interval: 2000
+        running: true
+        repeat: true
+        triggeredOnStart: true
+        onTriggered: root.readStatus()
+    }
+
+    compactRepresentation: MouseArea {
+        id: compactMouse
+        Layout.minimumWidth: compactBadge.implicitWidth + Kirigami.Units.smallSpacing
+        Layout.preferredWidth: Layout.minimumWidth
+        Layout.fillHeight: true
+        hoverEnabled: true
+
+        onClicked: root.expanded = !root.expanded
+
+        Rectangle {
+            id: compactBadge
+            anchors.centerIn: parent
+            implicitWidth: compactRow.implicitWidth + Kirigami.Units.smallSpacing * 2
+            implicitHeight: compactRow.implicitHeight + Kirigami.Units.smallSpacing
+            radius: height / 2
+            color: Qt.alpha(root.statusColor(), 0.2)
+            border.color: Qt.alpha(root.statusColor(), 0.7)
+            border.width: 1
+
+            RowLayout {
+                id: compactRow
+                anchors.centerIn: parent
+                spacing: Kirigami.Units.smallSpacing / 2
+
+                Kirigami.Icon {
+                    source: Qt.resolvedUrl("thermometer.svg")
+                    Layout.preferredWidth: Kirigami.Units.iconSizes.small
+                    Layout.preferredHeight: Kirigami.Units.iconSizes.small
+                    isMask: true
+                    color: root.statusColor()
+                }
+
+                PlasmaComponents.Label {
+                    text: root.cpuTempText
+                    color: root.statusColor()
+                    font.bold: true
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
+        }
+    }
+
+    fullRepresentation: Item {
+        Layout.minimumWidth: Kirigami.Units.gridUnit * 16
+        Layout.minimumHeight: Kirigami.Units.gridUnit * 11
+        Layout.preferredWidth: Kirigami.Units.gridUnit * 18
+        Layout.preferredHeight: Kirigami.Units.gridUnit * 12
+
+        ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: Kirigami.Units.largeSpacing
+            spacing: Kirigami.Units.smallSpacing
+
+            PlasmaComponents.Label {
+                text: "Linux Thermal Guard (" + root.backendName + ")"
+                font.bold: true
+                font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.15
+            }
+
+            Kirigami.Separator {
+                Layout.fillWidth: true
+            }
+
+            GridLayout {
+                columns: 2
+                columnSpacing: Kirigami.Units.largeSpacing
+                rowSpacing: Kirigami.Units.smallSpacing / 2
+                Layout.fillWidth: true
+
+                PlasmaComponents.Label { text: "CPU Temp:"; opacity: 0.75 }
+                PlasmaComponents.Label {
+                    text: root.cpuTempText + " (Limit " + root.tctlLimitText + ")"
+                    font.bold: true
+                    color: root.statusColor()
+                }
+
+                PlasmaComponents.Label { text: "GPU Temp:"; opacity: 0.75 }
+                PlasmaComponents.Label { text: root.gpuTempText; font.bold: true }
+
+                PlasmaComponents.Label { text: "NVMe Temp:"; opacity: 0.75 }
+                PlasmaComponents.Label { text: root.nvmeTempText }
+
+                PlasmaComponents.Label { text: "Fan Speed:"; opacity: 0.75 }
+                PlasmaComponents.Label { text: root.fanRpmText }
+
+                PlasmaComponents.Label { text: "Guard State:"; opacity: 0.75 }
+                PlasmaComponents.Label {
+                    text: root.guardState
+                    font.bold: true
+                    color: root.statusColor()
+                }
+
+                PlasmaComponents.Label { text: "Power Profile:"; opacity: 0.75 }
+                PlasmaComponents.Label { text: root.powerProfile }
+
+                PlasmaComponents.Label { text: "CPU Boost:"; opacity: 0.75 }
+                PlasmaComponents.Label { text: root.boostText }
+
+                PlasmaComponents.Label { text: "EPP:"; opacity: 0.75 }
+                PlasmaComponents.Label { text: root.eppMode }
+            }
+        }
+    }
+}
