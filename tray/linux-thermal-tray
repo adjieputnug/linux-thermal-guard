@@ -90,30 +90,74 @@ def pick_badge_color(temp_c: float | None, _state: str | None = None) -> str:
     return COLOR_COOL
 
 
+def hex_to_rgba(hex_color: str, alpha: int = 255) -> tuple[int, int, int, int]:
+    h = hex_color.lstrip("#")
+    return (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16), alpha)
+
+
+def draw_thermometer(
+    draw: ImageDraw.ImageDraw,
+    cx: int,
+    top_y: int,
+    bot_y: int,
+    bulb_r: int,
+    stem_w: int,
+    color: tuple[int, int, int, int],
+) -> None:
+    """Draw a crisp thermometer icon."""
+    bulb_cy = bot_y - bulb_r
+    stem_bot = bulb_cy - bulb_r + 2
+    draw.rounded_rectangle(
+        [cx - stem_w // 2, top_y, cx + stem_w // 2, stem_bot + 2],
+        radius=stem_w // 2,
+        fill=color,
+    )
+    draw.ellipse(
+        [cx - bulb_r, bulb_cy - bulb_r, cx + bulb_r, bulb_cy + bulb_r],
+        fill=color,
+    )
+
+
+def render_notify_icon(color_hex: str, out_path: str) -> None:
+    """Render a 64x64 thermometer icon for desktop notifications."""
+    w, h = 64, 64
+    img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(img)
+    bg_rgba = hex_to_rgba(color_hex, 230)
+    draw.rounded_rectangle([(2, 2), (61, 61)], radius=14, fill=bg_rgba)
+    draw_thermometer(draw, cx=32, top_y=10, bot_y=54, bulb_r=8, stem_w=6, color=(255, 255, 255, 255))
+    img.save(out_path, "PNG")
+
+
 def render_pill_icon(temp_c: float | None, state: str | None, out_path: str) -> None:
-    """Render a solid 64x64 rounded badge with large, centered temperature text."""
+    """Render Patricia-style tinted badge with thermometer and large readable temperature."""
     w, h = 64, 64
     img = Image.new("RGBA", (w, h), (0, 0, 0, 0))
     draw = ImageDraw.Draw(img)
 
-    bg_hex = pick_badge_color(temp_c, state)
-    draw.rounded_rectangle([(2, 2), (61, 61)], radius=14, fill=bg_hex)
+    color_hex = pick_badge_color(temp_c, state)
+    bg_rgba = hex_to_rgba(color_hex, 90)
+    border_rgba = hex_to_rgba(color_hex, 255)
+    fg_rgba = (255, 255, 255, 255)
+
+    draw.rounded_rectangle([(2, 2), (61, 61)], radius=14, fill=bg_rgba, outline=border_rgba, width=3)
+    draw_thermometer(draw, cx=12, top_y=12, bot_y=52, bulb_r=5, stem_w=4, color=border_rgba)
 
     if temp_c is None:
         label = "--"
-        font_size = 32
+        font_size = 30
     else:
         val = int(round(temp_c))
-        label = f"{val}°"
-        font_size = 26 if val >= 100 else 32
+        label = str(val)
+        font_size = 24 if val >= 100 else 32
 
     font = load_badge_font(font_size)
     bbox = draw.textbbox((0, 0), label, font=font)
     tw = bbox[2] - bbox[0]
     th = bbox[3] - bbox[1]
-    tx = (w - tw) / 2 - bbox[0]
-    ty = (h - th) / 2 - bbox[1]
-    draw.text((tx, ty), label, font=font, fill="#ffffff")
+    tx = 19 + max(0, (40 - tw) // 2) - bbox[0]
+    ty = (h - th) // 2 - bbox[1]
+    draw.text((tx, ty), label, font=font, fill=fg_rgba)
 
     img.save(out_path, "PNG")
 
@@ -124,6 +168,7 @@ class LinuxThermalTray:
         self.runtime_dir = Path(os.environ.get("XDG_RUNTIME_DIR", "/tmp")) / "linux-thermal-tray"
         self.runtime_dir.mkdir(parents=True, exist_ok=True)
         self.current_icon_path: Path | None = None
+        self.notify_icon_path = self.runtime_dir / "notify_thermometer.png"
         self.last_badge_key: tuple[str, str] | None = None
         self.notifications_enabled = True
         self.last_state: str | None = None
@@ -275,7 +320,8 @@ class LinuxThermalTray:
             body = f"CPU {temp_c}°C (limit {limit_c}°C)"
             urgency = Notify.Urgency.CRITICAL if state in ("cooling", "critical") else Notify.Urgency.NORMAL
             try:
-                note = Notify.Notification.new(title, body, "sensors-temperature-symbolic")
+                render_notify_icon(pick_badge_color(temp_c, state), str(self.notify_icon_path))
+                note = Notify.Notification.new(title, body, str(self.notify_icon_path))
                 note.set_urgency(urgency)
                 note.show()
             except Exception:
@@ -307,7 +353,7 @@ class LinuxThermalTray:
         badge_key = (label, color)
         if badge_key != self.last_badge_key or not self.current_icon_path or not self.current_icon_path.exists():
             safe_tag = label.replace("°", "c").replace("-", "na")
-            new_path = self.runtime_dir / f"badge_v2_{safe_tag}_{color.lstrip('#')}.png"
+            new_path = self.runtime_dir / f"badge_v3_{safe_tag}_{color.lstrip('#')}.png"
             render_pill_icon(cpu_temp, state, str(new_path))
             old_path = self.current_icon_path
             self.indicator.set_icon_full(str(new_path), f"CPU {label} ({state})")
