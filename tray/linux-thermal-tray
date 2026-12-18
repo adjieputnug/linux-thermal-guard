@@ -224,6 +224,14 @@ class LinuxThermalTray:
         self.item_fan.set_sensitive(False)
         menu.append(self.item_fan)
 
+        self.item_battery = Gtk.MenuItem(label="Battery: --")
+        self.item_battery.set_sensitive(False)
+        menu.append(self.item_battery)
+
+        self.item_charger = Gtk.MenuItem(label="Charger: --")
+        self.item_charger.set_sensitive(False)
+        menu.append(self.item_charger)
+
         self.item_controls = Gtk.MenuItem(label="Boost / EPP / Profile: --")
         self.item_controls.set_sensitive(False)
         menu.append(self.item_controls)
@@ -347,13 +355,17 @@ class LinuxThermalTray:
             return
 
         cpu_temp = status.get("cpu_temp_c")
+        cpu_power = status.get("cpu_power_w")
         limit_c = status.get("tctl_limit_c")
         gpu_temp = status.get("gpu_temp_c")
         gpu_power = status.get("gpu_power_w")
         nvme_temp = status.get("nvme_temp_c")
         fan_rpm = status.get("fan_rpm")
+        bat_pct = status.get("battery_percent")
+        bat_status = status.get("battery_status")
+        bat_power = status.get("battery_power_w")
+        ac_online = status.get("ac_online")
         state = status.get("state")
-        backend = status.get("backend", "--")
         boost = status.get("boost")
         epp = status.get("epp", "--")
         profile = status.get("power_profile", "--")
@@ -381,6 +393,7 @@ class LinuxThermalTray:
                     pass
 
         cpu_str = f"{cpu_temp:.1f}°C" if isinstance(cpu_temp, (int, float)) else "--"
+        cpu_pwr_str = f" ({cpu_power:.1f}W)" if isinstance(cpu_power, (int, float)) else ""
         gpu_str = f"{gpu_temp:.1f}°C" if isinstance(gpu_temp, (int, float)) else "--"
         ppt_str = f" / {gpu_power:.1f}W" if isinstance(gpu_power, (int, float)) else ""
         nvme_str = f"{nvme_temp:.1f}°C" if isinstance(nvme_temp, (int, float)) else "--"
@@ -388,9 +401,24 @@ class LinuxThermalTray:
         boost_str = "ON" if boost == 1 else ("OFF" if boost == 0 else "--")
         state_str = str(state or "--").upper()
 
+        bat_str = None
+        charger_str = None
+        if bat_pct is not None:
+            b_st = str(bat_status or "Unknown")
+            b_w = f"{bat_power:.1f}W" if isinstance(bat_power, (int, float)) else ""
+            if b_st == "Discharging":
+                bat_str = f"{bat_pct}% ({b_w or b_st})"
+            else:
+                bat_str = f"{bat_pct}% ({b_st}{', ' + b_w if b_w else ''})"
+            if ac_online is True or b_st == "Charging":
+                if b_st == "Charging":
+                    charger_str = f"Charging (+{b_w})" if b_w else "Charging"
+                else:
+                    charger_str = f"Connected ({b_w})" if b_w else "Connected"
+
         tooltip_lines = [
-            f"Linux Thermal Guard [{state_str}] ({backend})",
-            f"CPU: {cpu_str} (Limit {limit_c}°C)",
+            f"Linux Thermal Guard [{state_str}]",
+            f"CPU: {cpu_str}{cpu_pwr_str} (Limit {limit_c}°C)",
         ]
         extra_parts = []
         if gpu_temp is not None:
@@ -401,11 +429,16 @@ class LinuxThermalTray:
             extra_parts.append(f"Fan: {fan_str}")
         if extra_parts:
             tooltip_lines.append(" | ".join(extra_parts))
+        if bat_str is not None:
+            b_line = f"Battery: {bat_str}"
+            if charger_str is not None:
+                b_line += f" | Charger: {charger_str}"
+            tooltip_lines.append(b_line)
         tooltip_lines.append(f"Boost: {boost_str} | EPP: {epp} | Profile: {profile}")
         self.indicator.set_title("\n".join(tooltip_lines))
 
-        self.item_header.set_label(f"State: {state_str} ({backend})")
-        self.item_cpu.set_label(f"CPU Temp: {cpu_str} (Limit {limit_c}°C)")
+        self.item_header.set_label(f"State: {state_str}")
+        self.item_cpu.set_label(f"CPU Temp: {cpu_str}{cpu_pwr_str} (Limit {limit_c}°C)")
         self.item_gpu.set_visible(gpu_temp is not None)
         if gpu_temp is not None:
             self.item_gpu.set_label(f"GPU: {gpu_str}{ppt_str}")
@@ -415,6 +448,12 @@ class LinuxThermalTray:
         self.item_fan.set_visible(fan_rpm is not None)
         if fan_rpm is not None:
             self.item_fan.set_label(f"Fan Speed: {fan_str}")
+        self.item_battery.set_visible(bat_str is not None)
+        if bat_str is not None:
+            self.item_battery.set_label(f"Battery: {bat_str}")
+        self.item_charger.set_visible(charger_str is not None)
+        if charger_str is not None:
+            self.item_charger.set_label(f"Charger: {charger_str}")
         self.item_controls.set_label(f"Boost: {boost_str} | EPP: {epp} | {profile}")
 
         self._maybe_notify(state, cpu_temp, limit_c)

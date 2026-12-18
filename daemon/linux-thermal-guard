@@ -235,7 +235,93 @@ def discover_sensors():
             sensors["thermal_zone"] = tz
             break
 
+    # CPU energy counter (RAPL preferred, fallback to zenergy Esocket0)
+    rapl_energy = "/sys/class/powercap/intel-rapl:0/energy_uj"
+    if os.path.exists(rapl_energy) and read_int(rapl_energy) is not None:
+        sensors["cpu_energy"] = rapl_energy
+        rapl_max = "/sys/class/powercap/intel-rapl:0/max_energy_range_uj"
+        if os.path.exists(rapl_max):
+            sensors["cpu_energy_max"] = rapl_max
+    else:
+        for hwmon_dir in sorted(glob.glob("/sys/class/hwmon/hwmon*")):
+            if read_text(os.path.join(hwmon_dir, "name")) == "zenergy":
+                for lbl_path in sorted(glob.glob(os.path.join(hwmon_dir, "energy*_label"))):
+                    lbl = read_text(lbl_path) or ""
+                    if lbl.startswith("Esocket"):
+                        inp_path = lbl_path.replace("_label", "_input")
+                        if os.path.exists(inp_path):
+                            sensors["cpu_energy"] = inp_path
+                            break
+            if "cpu_energy" in sensors:
+                break
+
+    # Battery and AC adapter discovery
+    for ps_dir in sorted(glob.glob("/sys/class/power_supply/*")):
+        ps_type = read_text(os.path.join(ps_dir, "type"))
+        if ps_type == "Battery" and "battery_dir" not in sensors:
+            sensors["battery_dir"] = ps_dir
+        elif ps_type == "Mains" and "ac_online" not in sensors:
+            online_p = os.path.join(ps_dir, "online")
+            if os.path.exists(online_p):
+                sensors["ac_online"] = online_p
+
     return sensors
+
+
+class _CpuPowerMeter:
+    def __init__(self, sensors):
+        self.energy_path = sensors.get("cpu_energy")
+        self.max_range = read_int(sensors.get("cpu_energy_max"))
+        self.prev_uj = read_int(self.energy_path)
+        self.prev_ts = time.monotonic()
+
+    def sample_watts(self):
+        if not self.energy_path:
+            return None
+        now_uj = read_int(self.energy_path)
+        now_ts = time.monotonic()
+        if now_uj is None:
+            return None
+        watts = None
+        if self.prev_uj is not None:
+            dt = now_ts - self.prev_ts
+            if dt > 0.2:
+                duj = now_uj - self.prev_uj
+                if duj < 0 and self.max_range:
+                    duj += self.max_range
+                if duj >= 0:
+                    watts = round(duj / (dt * 1_000_000.0), 1)
+        self.prev_uj = now_uj
+        self.prev_ts = now_ts
+        return watts
+
+
+def read_battery_status(sensors):
+    """Read battery percentage, status, power (W), and AC adapter online state."""
+    bat_dir = sensors.get("battery_dir")
+    ac_online_val = read_int(sensors.get("ac_online"))
+    ac_online = (ac_online_val == 1) if ac_online_val is not None else None
+
+    if not bat_dir:
+        return None, None, None, ac_online
+
+    percent = read_int(os.path.join(bat_dir, "capacity"))
+    bat_status = read_text(os.path.join(bat_dir, "status"))
+
+    power_w = None
+    raw_power = read_int(os.path.join(bat_dir, "power_now"))
+    if raw_power is not None:
+        power_w = round(abs(raw_power) / 1_000_000.0, 1)
+    else:
+        raw_curr = read_int(os.path.join(bat_dir, "current_now"))
+        raw_volt = read_int(os.path.join(bat_dir, "voltage_now"))
+        if raw_curr is not None and raw_volt is not None:
+            power_w = round((abs(raw_curr) * abs(raw_volt)) / 1_000_000_000_000.0, 1)
+
+    if ac_online is None and bat_status:
+        ac_online = bat_status in ("Charging", "Full", "Not charging")
+
+    return percent, bat_status, power_w, ac_online
 
 
 def detect_backend(configured, sensors):
@@ -511,18 +597,24 @@ def write_status_atomic(data):
     os.replace(tmp_path, STATUS_FILE)
 
 
-def build_status(backend, state, cpu_temp, tctl_limit, sensors, cached_profile):
+def build_status(backend, state, cpu_temp, cpu_power_w, tctl_limit, sensors, cached_profile):
     gpu_temp, gpu_power_w, nvme_temp, fan_rpm = read_extra_sensors(sensors)
+    bat_pct, bat_status, bat_power_w, ac_online = read_battery_status(sensors)
     return {
         "backend": backend,
         "state": state,
         "cpu_temp_c": cpu_temp,
+        "cpu_power_w": cpu_power_w,
         "tctl_c": cpu_temp,
         "tctl_limit_c": tctl_limit,
         "gpu_temp_c": gpu_temp,
         "gpu_power_w": gpu_power_w,
         "nvme_temp_c": nvme_temp,
         "fan_rpm": fan_rpm,
+        "battery_percent": bat_pct,
+        "battery_status": bat_status,
+        "battery_power_w": bat_power_w,
+        "ac_online": ac_online,
         "boost": get_boost(backend),
         "epp": get_epp(),
         "power_profile": cached_profile,
@@ -555,6 +647,7 @@ def main():
     cfg = load_config(args.config)
     sensors = discover_sensors()
     backend = detect_backend(cfg["BACKEND"], sensors)
+    cpu_meter = _CpuPowerMeter(sensors)
 
     state = "normal"
     hot_ticks = 0
@@ -566,7 +659,8 @@ def main():
     cached_profile = get_power_profile()
 
     cpu_temp = read_cpu_temp(backend, sensors)
-    status = build_status(backend, state, cpu_temp, tctl_limit, sensors, cached_profile)
+    cpu_power_w = cpu_meter.sample_watts()
+    status = build_status(backend, state, cpu_temp, cpu_power_w, tctl_limit, sensors, cached_profile)
     status["hot_enter_c"] = cfg["HOT_ENTER_C"]
     status["critical_enter_c"] = cfg["CRITICAL_ENTER_C"]
     status["cool_exit_c"] = cfg["COOL_EXIT_C"]
@@ -654,7 +748,8 @@ def main():
                     run_ryzenadj(tctl_limit)
                 cached_profile = get_power_profile()
 
-            status = build_status(backend, state, cpu_temp, tctl_limit, sensors, cached_profile)
+            cpu_power_w = cpu_meter.sample_watts()
+            status = build_status(backend, state, cpu_temp, cpu_power_w, tctl_limit, sensors, cached_profile)
             status["hot_enter_c"] = cfg["HOT_ENTER_C"]
             status["critical_enter_c"] = cfg["CRITICAL_ENTER_C"]
             status["cool_exit_c"] = cfg["COOL_EXIT_C"]

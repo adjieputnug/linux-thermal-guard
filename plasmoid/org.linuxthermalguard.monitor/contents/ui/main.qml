@@ -16,15 +16,20 @@ PlasmoidItem {
     property string logsText: "Loading logs..."
     property double cpuTempValue: -1
     property string cpuTempText: "--°C"
+    property string cpuPowerText: ""
+    property bool hasCpuPower: false
     property string gpuTempText: ""
     property string nvmeTempText: ""
     property string fanRpmText: ""
+    property string batteryText: ""
+    property string chargerText: ""
     property bool hasGpu: false
     property bool hasNvme: false
     property bool hasFan: false
+    property bool hasBattery: false
+    property bool hasCharger: false
     property bool hasEpp: false
     property string guardState: "UNKNOWN"
-    property string backendName: "--"
     property string powerProfile: "--"
     property string eppMode: ""
     property string boostText: "--"
@@ -32,12 +37,15 @@ PlasmoidItem {
 
     toolTipMainText: "Linux Thermal Guard (" + guardState + ")"
     toolTipSubText: {
-        var line1 = "CPU: " + cpuTempText + " (Limit " + tctlLimitText + ")"
+        var cpuPart = "CPU: " + cpuTempText + (hasCpuPower ? " (" + cpuPowerText + ")" : "") + " [Limit " + tctlLimitText + "]"
+        var line1 = cpuPart
         if (hasGpu) line1 += " | GPU: " + gpuTempText
         if (hasNvme) line1 += " | NVMe: " + nvmeTempText
         if (hasFan) line1 += " | Fan: " + fanRpmText
         var line2 = "Boost: " + boostText + " | Profile: " + powerProfile
         if (hasEpp) line2 += " | EPP: " + eppMode
+        if (hasBattery) line2 += "\nBattery: " + batteryText
+        if (hasCharger) line2 += " | Charger: " + chargerText
         return line1 + "\n" + line2
     }
 
@@ -69,6 +77,12 @@ PlasmoidItem {
                             cpuTempValue = Number(data.cpu_temp_c)
                             cpuTempText = Math.round(cpuTempValue) + "°C"
                         }
+                        if (data.cpu_power_w !== null && data.cpu_power_w !== undefined) {
+                            cpuPowerText = Number(data.cpu_power_w).toFixed(1) + "W"
+                            hasCpuPower = true
+                        } else {
+                            hasCpuPower = false
+                        }
                         if (data.gpu_temp_c !== null && data.gpu_temp_c !== undefined) {
                             var gpuStr = Math.round(Number(data.gpu_temp_c)) + "°C"
                             if (data.gpu_power_w !== null && data.gpu_power_w !== undefined) {
@@ -91,11 +105,35 @@ PlasmoidItem {
                         } else {
                             hasFan = false
                         }
+                        if (data.battery_percent !== null && data.battery_percent !== undefined) {
+                            var bStatus = data.battery_status ? String(data.battery_status) : "Unknown"
+                            var bWatt = (data.battery_power_w !== null && data.battery_power_w !== undefined)
+                                ? Number(data.battery_power_w).toFixed(1) + "W"
+                                : ""
+                            if (bStatus === "Discharging") {
+                                batteryText = data.battery_percent + "% (" + (bWatt ? bWatt : bStatus) + ")"
+                            } else {
+                                batteryText = data.battery_percent + "% (" + bStatus + (bWatt ? ", " + bWatt : "") + ")"
+                            }
+                            hasBattery = true
+
+                            var acOn = (data.ac_online === true) || (bStatus === "Charging")
+                            if (acOn) {
+                                if (bStatus === "Charging") {
+                                    chargerText = bWatt ? ("Charging (+" + bWatt + ")") : "Charging"
+                                } else {
+                                    chargerText = bWatt ? ("Connected (" + bWatt + ")") : "Connected"
+                                }
+                                hasCharger = true
+                            } else {
+                                hasCharger = false
+                            }
+                        } else {
+                            hasBattery = false
+                            hasCharger = false
+                        }
                         if (data.state) {
                             guardState = String(data.state).toUpperCase()
-                        }
-                        if (data.backend) {
-                            backendName = String(data.backend)
                         }
                         if (data.power_profile) {
                             powerProfile = String(data.power_profile)
@@ -205,7 +243,7 @@ PlasmoidItem {
             spacing: Kirigami.Units.smallSpacing
 
             PlasmaComponents.Label {
-                text: "Linux Thermal Guard (" + root.backendName + ")"
+                text: "Linux Thermal Guard"
                 font.bold: true
                 font.pointSize: Kirigami.Theme.defaultFont.pointSize * 1.15
             }
@@ -222,7 +260,7 @@ PlasmoidItem {
 
                 PlasmaComponents.Label { text: "CPU Temp:"; opacity: 0.75 }
                 PlasmaComponents.Label {
-                    text: root.cpuTempText + " (Limit " + root.tctlLimitText + ")"
+                    text: root.cpuTempText + (root.hasCpuPower ? " (" + root.cpuPowerText + ")" : "") + " • Limit " + root.tctlLimitText
                     font.bold: true
                     color: root.statusColor()
                 }
@@ -235,6 +273,12 @@ PlasmoidItem {
 
                 PlasmaComponents.Label { text: "Fan Speed:"; opacity: 0.75; visible: root.hasFan }
                 PlasmaComponents.Label { text: root.fanRpmText; visible: root.hasFan }
+
+                PlasmaComponents.Label { text: "Battery:"; opacity: 0.75; visible: root.hasBattery }
+                PlasmaComponents.Label { text: root.batteryText; visible: root.hasBattery }
+
+                PlasmaComponents.Label { text: "Charger:"; opacity: 0.75; visible: root.hasCharger }
+                PlasmaComponents.Label { text: root.chargerText; visible: root.hasCharger }
 
                 PlasmaComponents.Label { text: "Guard State:"; opacity: 0.75 }
                 PlasmaComponents.Label {
